@@ -25,3 +25,9 @@ cargo test
 Keep filesystem logic in `src/lib.rs`. The terminal adapter in `src/main.rs` lets us exercise navigation before adding GPUI. The prototype reads and sorts a whole directory synchronously. Large-directory responsiveness remains unmeasured.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
+
+## Testing terminal navigation
+
+Run `cargo test --locked --test terminal` on macOS. The tests launch the compiled browser in temporary folders. They check navigation, recovery after a bad command, hidden files, refresh, and exit via both `q` and end of input.
+
+To try a case by hand, run `cargo run -- .`, open a numbered folder, then enter `..`. Try `h` twice to show and hide dotfiles. If anything looks wrong, [open an issue](https://github.com/islamgeniy/ferrum/issues/new) with your macOS version, a sample folder layout, the commands, and the expected and actual results. Replace private filenames and paths with examples.
