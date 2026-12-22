@@ -69,6 +69,13 @@ impl Browser {
                         io::Error::new(io::ErrorKind::InvalidInput, "Выберите номер папки")
                     })?;
                 path.push(&entry.name);
+                // A cached directory may have been replaced since the last scan.
+                if fs::symlink_metadata(&path)?.is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Нельзя открыть символическую ссылку",
+                    ));
+                }
             }
         }
         // Replace the current listing only after the new scan succeeds.
@@ -82,10 +89,99 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    fn fixture(label: &str) -> io::Result<PathBuf> {
+        let root = std::env::temp_dir().join(format!("ferrum-{label}-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        Ok(root)
+    }
+
+    #[test]
+    fn lists_only_immediate_children_and_preserves_native_names() -> io::Result<()> {
+        let root = fixture("names")?;
+        let child = root.join("  папка 🦀  ");
+        fs::create_dir(&child)?;
+        fs::write(child.join("nested"), "contents")?;
+
+        let mut browser = Browser::open(root.clone())?;
+        let entries = browser.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, child.file_name().unwrap());
+        assert!(entries[0].kind.is_dir());
+
+        browser.navigate("1")?;
+        assert_eq!(browser.path(), child.canonicalize()?);
+        assert_eq!(browser.entries().len(), 1);
+        assert_eq!(browser.entries()[0].name, "nested");
+        fs::remove_dir_all(root)
+    }
+
+    // macOS filesystems can reject filenames containing invalid UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn round_trips_non_utf8_names() -> io::Result<()> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = fixture("bytes")?;
+        let name = OsString::from_vec(vec![b'a', 0xff]);
+        fs::create_dir(root.join(&name))?;
+        let mut browser = Browser::open(root.clone())?;
+        assert_eq!(browser.entries()[0].name, name);
+        browser.navigate("1")?;
+        assert_eq!(browser.path(), root.canonicalize()?.join(name));
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn failed_toggle_preserves_state_until_refresh_succeeds() -> io::Result<()> {
+        let root = fixture("recovery")?;
+        let child = root.join("child");
+        fs::create_dir(&child)?;
+        fs::write(child.join(".before"), "")?;
+        let mut browser = Browser::open(child.clone())?;
+        browser.navigate("h")?;
+        let path = browser.path().to_owned();
+        fs::rename(&child, root.join("moved"))?;
+
+        let error = browser.navigate("h").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(browser.path(), path);
+        assert!(browser.hidden);
+        assert_eq!(browser.entries().len(), 1);
+        assert_eq!(browser.entries()[0].name, ".before");
+
+        fs::create_dir(&child)?;
+        fs::write(child.join(".after"), "")?;
+        browser.navigate("r")?;
+        assert_eq!(browser.entries().len(), 1);
+        assert_eq!(browser.entries()[0].name, ".after");
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn rejects_cached_directory_replaced_by_symlink() -> io::Result<()> {
+        let root = fixture("replacement")?;
+        let child = root.join("child");
+        fs::create_dir(&child)?;
+        let mut browser = Browser::open(root.clone())?;
+        fs::rename(&child, root.join("moved"))?;
+        symlink("moved", &child)?;
+
+        let error = browser.navigate("1").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(browser.path(), root.canonicalize()?);
+        assert_eq!(browser.entries().len(), 1);
+        assert_eq!(browser.entries()[0].name, "child");
+        assert!(browser.entries()[0].kind.is_dir());
+
+        browser.navigate("r")?;
+        assert_eq!(browser.entries().len(), 2);
+        assert!(browser.entries()[1].kind.is_symlink());
+        fs::remove_dir_all(root)
+    }
+
     #[test]
     fn browse_fixture() -> io::Result<()> {
-        let root = std::env::temp_dir().join(format!("ferrum-{}", std::process::id()));
-        fs::create_dir(&root)?;
+        let root = fixture("browse")?;
         fs::create_dir(root.join("z"))?;
         fs::write(root.join("a"), "")?;
         fs::write(root.join(".hidden"), "")?;
