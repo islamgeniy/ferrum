@@ -14,6 +14,10 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../file_actions.rs"]
+mod file_actions;
+use file_actions::Edit;
+
 const PAPER: u32 = 0xffffff;
 const PANEL: u32 = 0xf5f6fa;
 const INK: u32 = 0x202334;
@@ -29,6 +33,9 @@ struct Explorer {
     scroll: UniformListScrollHandle,
     selected: usize,
     loading: bool,
+    busy: bool,
+    reveal: Option<PathBuf>,
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -69,6 +76,10 @@ enum Action {
 
 impl Explorer {
     fn new(initial: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.upgrade().is_none_or(|v| !v.read(cx).busy)
+        });
         let focus = cx.focus_handle();
         focus.focus(window);
         let (wake, events) = async_channel::bounded(1);
@@ -89,6 +100,9 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             selected: 0,
             loading: true,
+            busy: false,
+            reveal: None,
+            notice: None,
             error: None,
         }
     }
@@ -104,15 +118,22 @@ impl Explorer {
             return;
         };
         self.loading = false;
+        let reveal = self.reveal.take();
         match result {
             Err(error) => self.error = Some(format!("Could not read folder · {error}")),
             Ok(()) => {
                 #[cfg(feature = "benchmark")]
                 benchmark::loaded();
                 let current = self.browser.current().unwrap();
-                let wanted = previous
+                let wanted = reveal
                     .as_ref()
-                    .and_then(|(old, name)| selection_name(old, current.path(), name.as_deref()));
+                    .filter(|p| p.parent() == Some(current.path()))
+                    .and_then(|p| p.file_name())
+                    .or_else(|| {
+                        previous.as_ref().and_then(|(old, name)| {
+                            selection_name(old, current.path(), name.as_deref())
+                        })
+                    });
                 self.selected = wanted
                     .and_then(|name| current.entries().iter().position(|e| e.name == name))
                     .unwrap_or(0);
@@ -172,6 +193,10 @@ impl Explorer {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.notice = None;
         match self.navigate(action) {
             Ok(()) => {
                 self.loading = true;
@@ -183,7 +208,14 @@ impl Explorer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let key = &event.keystroke;
+        if let Some(edit) = Edit::shortcut(key) {
+            self.edit(edit, window, cx);
+            return;
+        }
         let action = match (key.modifiers.platform, key.key.as_str()) {
             (true, "w" | "q") => {
                 window.remove_window();
@@ -255,6 +287,9 @@ impl Explorer {
             .when(selected, |row| row.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
             .when(!selected, |row| row.hover(|s| s.bg(rgb(PANEL))))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if this.busy {
+                    return;
+                }
                 this.selected = index;
                 if event.click_count() == 2 {
                     this.act(Action::Enter, cx);
@@ -363,8 +398,12 @@ impl Render for Explorer {
                 button("reload", if compact { "↻" } else { "Reload  ⌘R" })
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::Refresh, cx))),
             );
-        let status = if self.loading {
+        let status = if self.busy {
+            "Working…".into()
+        } else if self.loading {
             "Reading folder…".into()
+        } else if let Some(notice) = &self.notice {
+            notice.clone()
         } else if browser.is_none() {
             "Use ↑ to go up or reload to retry".into()
         } else if count == 1 {
@@ -382,6 +421,7 @@ impl Render for Explorer {
             .text_color(rgb(INK))
             .text_size(px(15.))
             .child(toolbar)
+            .when(browser.is_some(), |d| d.child(self.edit_bar(compact, cx)))
             .when_some(self.error.clone(), |d, error| {
                 d.child(div().px_4().py_2().text_color(rgb(DANGER)).child(error))
             })

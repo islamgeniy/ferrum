@@ -155,6 +155,7 @@ mod tests {
 
     fn listing(path: &str) -> io::Result<Browser> {
         Ok(Browser {
+            directory_id: (0, 0),
             path: path.into(),
             entries: Vec::new(),
             hidden: false,
@@ -245,6 +246,7 @@ mod tests {
                     Scan::Enter(..) => panic!("unexpected directory selection"),
                 };
                 Ok(Browser {
+                    directory_id: (0, 0),
                     path,
                     entries: Vec::new(),
                     hidden,

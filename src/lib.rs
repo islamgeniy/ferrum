@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub mod operations;
+use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::{ffi::OsString, fs, io, path::PathBuf};
 
 mod scan;
@@ -8,9 +11,11 @@ use scan::Scan;
 pub struct Entry {
     pub name: OsString,
     pub kind: fs::FileType,
+    pub inode: u64,
 }
 
 pub struct Browser {
+    pub directory_id: (u64, u64),
     path: PathBuf,
     entries: Vec<Entry>,
     hidden: bool,
@@ -24,6 +29,7 @@ impl Browser {
     fn scan(path: PathBuf, hidden: bool) -> io::Result<Self> {
         #[cfg(feature = "benchmark")]
         let scan_start = std::time::Instant::now();
+        let directory = fs::metadata(&path)?;
         let mut entries = Vec::new();
         for item in fs::read_dir(&path)? {
             let item = item?;
@@ -32,6 +38,7 @@ impl Browser {
                 entries.push(Entry {
                     name,
                     kind: item.file_type()?,
+                    inode: item.ino(),
                 });
             }
         }
@@ -54,6 +61,7 @@ impl Browser {
             );
         }
         Ok(Self {
+            directory_id: (directory.dev(), directory.ino()),
             path,
             entries,
             hidden,

@@ -4,7 +4,7 @@ Ferrum is a keyboard-first file manager for macOS written in Rust. It runs along
 
 ## Prototype
 
-The terminal and GPUI browsers are read-only. No indexing, file modification or system integration is required to try the core.
+The terminal browser is read-only. The graphical browser can change files. No indexing, file modification or system integration is required to try the core.
 
 With stable Rust and Cargo installed, run from the repository root:
 
@@ -19,6 +19,21 @@ Enter a directory number to open it, `..` to go up, `h` to toggle dotfiles, `r` 
 Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust and the macOS Command Line Tools. The first build downloads GPUI and compiles its dependencies. The terminal build remains the default.
 
 Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click a folder to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
+
+## File actions on macOS
+
+Select one item and use the action bar or a shortcut.
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘N / ⇧⌘N | Create a file / folder in the current directory |
+| ⌘Return | Rename the selected item in place |
+| ⌘D / ⇧⌘M | Choose a destination folder for a copy / move |
+| ⌘Delete | Confirm sending the selection to the macOS Trash |
+
+Cancel the dialog or press Escape to leave the filesystem unchanged. After confirmation, wait for the operation to finish. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. A symlink is handled as a link. Trash has no permanent deletion fallback.
+
+The app checks the selected item and its parent again before acting. Concurrent changes can still race path-based macOS calls. Avoid changing the same item in another app during an operation. If a large transfer fails, inspect both folders before retrying.
 
 ## Development
 
