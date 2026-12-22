@@ -1,0 +1,493 @@
+use ferrum::{BackgroundBrowser, Browser, Entry};
+use gpui::{
+    div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
+    FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions,
+};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+};
+
+const PAPER: u32 = 0xffffff;
+const PANEL: u32 = 0xf5f6fa;
+const INK: u32 = 0x202334;
+const MUTED: u32 = 0x53596c;
+const INDIGO: u32 = 0x4147bf;
+const DANGER: u32 = 0xa92f34;
+
+struct Explorer {
+    browser: BackgroundBrowser,
+    initial: PathBuf,
+    wake: async_channel::Sender<()>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    selected: usize,
+    loading: bool,
+    error: Option<String>,
+}
+
+fn open(path: PathBuf, wake: async_channel::Sender<()>) -> io::Result<BackgroundBrowser> {
+    BackgroundBrowser::open_with_notify(path, move || {
+        let _ = wake.try_send(());
+    })
+}
+
+// On ascent, select the first child on the old path. On refresh preserve the
+// exact native name, even when multiple filenames look alike on screen.
+fn selection_name<'a>(old: &'a Path, new: &Path, selected: Option<&'a OsStr>) -> Option<&'a OsStr> {
+    if old == new {
+        return selected;
+    }
+    old.strip_prefix(new).ok()?.iter().next()
+}
+
+fn display(name: &OsStr) -> String {
+    let mut text = String::new();
+    for c in name.to_string_lossy().chars() {
+        if c.is_control() {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+enum Action {
+    Parent,
+    Jump(PathBuf),
+    Enter,
+    Hidden,
+    Refresh,
+}
+
+impl Explorer {
+    fn new(initial: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        let (wake, events) = async_channel::bounded(1);
+        let browser = open(initial.clone(), wake.clone()).expect("Cannot start the scan worker");
+        cx.spawn(async move |view, cx| {
+            while events.recv().await.is_ok() {
+                if view.update(cx, |view, cx| view.complete(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            browser,
+            initial,
+            wake,
+            focus,
+            scroll: UniformListScrollHandle::new(),
+            selected: 0,
+            loading: true,
+            error: None,
+        }
+    }
+
+    fn complete(&mut self, cx: &mut Context<Self>) {
+        let previous = self.browser.current().map(|b| {
+            (
+                b.path().to_owned(),
+                b.entries().get(self.selected).map(|e| e.name.clone()),
+            )
+        });
+        let Some(result) = self.browser.poll() else {
+            return;
+        };
+        self.loading = false;
+        match result {
+            Err(error) => self.error = Some(format!("Could not read folder · {error}")),
+            Ok(()) => {
+                let current = self.browser.current().unwrap();
+                let wanted = previous
+                    .as_ref()
+                    .and_then(|(old, name)| selection_name(old, current.path(), name.as_deref()));
+                self.selected = wanted
+                    .and_then(|name| current.entries().iter().position(|e| e.name == name))
+                    .unwrap_or(0);
+                if !current.entries().is_empty() {
+                    self.scroll
+                        .scroll_to_item(self.selected, ScrollStrategy::Center);
+                }
+                self.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn navigate(&mut self, action: Action) -> io::Result<()> {
+        let Some(current) = self.browser.current() else {
+            if self.loading {
+                return Ok(());
+            }
+            let path = match action {
+                Action::Refresh => self.initial.clone(),
+                Action::Parent => self
+                    .initial
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."))
+                    .to_owned(),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Reload or go up to another folder",
+                    ))
+                }
+            };
+            self.browser = open(path.clone(), self.wake.clone())?;
+            self.initial = path;
+            return Ok(());
+        };
+        match action {
+            Action::Jump(path) => self.browser.ancestor(path),
+            Action::Hidden => self.browser.request("h"),
+            Action::Refresh => self.browser.request("r"),
+            Action::Parent => self.browser.request(".."),
+            Action::Enter => {
+                if !current
+                    .entries()
+                    .get(self.selected)
+                    .is_some_and(|e| e.kind.is_dir())
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Select a folder to open it",
+                    ));
+                }
+                self.browser.request(&(self.selected + 1).to_string())
+            }
+        }
+    }
+
+    fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        match self.navigate(action) {
+            Ok(()) => {
+                self.loading = true;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let action = match (key.modifiers.platform, key.key.as_str()) {
+            (true, "w" | "q") => {
+                window.remove_window();
+                return;
+            }
+            (true, "up") | (false, "backspace" | "left") => Action::Parent,
+            (true, ".") => Action::Hidden,
+            (true, "r") => Action::Refresh,
+            (false, "enter" | "right") => Action::Enter,
+            (false, "up" | "down") => {
+                let Some(last) = self
+                    .browser
+                    .current()
+                    .and_then(|b| b.entries().len().checked_sub(1))
+                else {
+                    return;
+                };
+                let down = key.key == "down";
+                self.selected = if down {
+                    (self.selected + 1).min(last)
+                } else {
+                    self.selected.saturating_sub(1)
+                };
+                self.scroll.scroll_to_item(
+                    self.selected,
+                    if down {
+                        ScrollStrategy::Bottom
+                    } else {
+                        ScrollStrategy::Top
+                    },
+                );
+                self.error = None;
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        self.act(action, cx);
+    }
+
+    fn row(&self, index: usize, entry: &Entry, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected == index;
+        let folder = entry.kind.is_dir();
+        let kind = if folder {
+            "Folder"
+        } else if entry.kind.is_symlink() {
+            "Link"
+        } else if entry.kind.is_file() {
+            "File"
+        } else {
+            "Other"
+        };
+        let icon = if selected {
+            PAPER
+        } else if folder {
+            INDIGO
+        } else {
+            MUTED
+        };
+        div()
+            .id(("entry", index))
+            .w_full()
+            .h(px(34.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_md()
+            .when(selected, |row| row.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
+            .when(!selected, |row| row.hover(|s| s.bg(rgb(PANEL))))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.selected = index;
+                if event.click_count() == 2 {
+                    this.act(Action::Enter, cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(18.))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .when(folder, |d| {
+                        d.child(div().bg(rgb(icon)).w(px(8.)).h(px(3.)).rounded_sm())
+                    })
+                    .child(
+                        div()
+                            .rounded_sm()
+                            .when(folder, |d| d.bg(rgb(icon)).h(px(11.)))
+                            .when(!folder, |d| {
+                                d.w(px(13.)).h(px(16.)).border_1().border_color(rgb(icon))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(display(&entry.name)),
+            )
+            .child(
+                div()
+                    .w(px(80.))
+                    .text_size(px(13.))
+                    .when(!selected, |d| d.text_color(rgb(MUTED)))
+                    .child(kind),
+            )
+    }
+}
+
+impl Render for Explorer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.browser.current().map_or(0, |b| b.entries().len());
+        let compact = window.viewport_size().width < px(630.);
+        let browser = self.browser.current();
+        let path = browser.map_or(self.initial.as_path(), Browser::path);
+        let hidden = browser.is_some_and(Browser::hidden);
+        let mut crumbs = div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .flex()
+            .items_center();
+        let ancestors: Vec<_> = path.ancestors().take(if compact { 2 } else { 5 }).collect();
+        for (level, ancestor) in ancestors.into_iter().enumerate().rev() {
+            let name = display(ancestor.file_name().unwrap_or(ancestor.as_os_str()));
+            let target = ancestor.to_owned();
+            crumbs = crumbs
+                .child(
+                    div()
+                        .id(("crumb", level))
+                        .child(name)
+                        .truncate()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .when(level == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .when(level > 0 && browser.is_some(), |d| {
+                            d.cursor_pointer()
+                                .text_color(rgb(MUTED))
+                                .hover(|s| s.bg(rgb(PAPER)).text_color(rgb(INDIGO)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.act(Action::Jump(target.clone()), cx)
+                                }))
+                        }),
+                )
+                .when(level > 0, |d| d.child("›"));
+        }
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .h(px(50.))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .child(
+                button("up", "↑")
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Parent, cx))),
+            )
+            .child(crumbs)
+            .when(browser.is_some(), |d| {
+                d.child(
+                    button("hidden", if compact { "⌘." } else { "Hidden  ⌘." })
+                        .when(hidden, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
+                        .on_click(cx.listener(|this, _, _, cx| this.act(Action::Hidden, cx))),
+                )
+            })
+            .child(
+                button("reload", if compact { "↻" } else { "Reload  ⌘R" })
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Refresh, cx))),
+            );
+        let status = if self.loading {
+            "Reading folder…".into()
+        } else if browser.is_none() {
+            "Use ↑ to go up or reload to retry".into()
+        } else if count == 1 {
+            "1 item".into()
+        } else {
+            format!("{count} items")
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .bg(rgb(PAPER))
+            .text_color(rgb(INK))
+            .text_size(px(15.))
+            .child(toolbar)
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().px_4().py_2().text_color(rgb(DANGER)).child(error))
+            })
+            .when(count == 0, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(MUTED))
+                        .child(if self.loading {
+                            "Reading folder…"
+                        } else if browser.is_none() {
+                            "Folder unavailable"
+                        } else if hidden {
+                            "Empty folder"
+                        } else {
+                            "No visible items"
+                        }),
+                )
+            })
+            .when(count > 0, |d| {
+                d.child(
+                    div().px_2().flex_1().min_h(px(0.)).overflow_hidden().child(
+                        uniform_list(
+                            "files",
+                            count,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                let entries = this.browser.current().unwrap().entries();
+                                range
+                                    .map(|i| this.row(i, &entries[i], cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(self.scroll.clone())
+                        .size_full(),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_between()
+                    .items_center()
+                    .bg(rgb(PANEL))
+                    .text_color(rgb(MUTED))
+                    .h(px(34.))
+                    .px_4()
+                    .text_size(px(13.))
+                    .child(status)
+                    .when(browser.is_some(), |d| {
+                        d.child(if compact {
+                            "↩ Open   ⌘↑ Up"
+                        } else {
+                            "↑↓ Select     ↩ Open folder     ⌘↑ Parent"
+                        })
+                    }),
+            )
+    }
+}
+
+fn button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .text_size(px(13.))
+        .flex_none()
+        .hover(|s| s.bg(rgb(PAPER)).text_color(rgb(INDIGO)))
+        .active(|s| s.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
+        .child(text)
+}
+
+fn main() {
+    let initial = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    Application::new().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| {
+                window.set_window_title("Ferrum");
+                cx.new(|cx| Explorer::new(initial, window, cx))
+            },
+        )
+        .expect("Cannot open Ferrum window");
+        cx.activate(true);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restores_native_child_on_ascent_and_preserves_selection_on_refresh() {
+        let old = Path::new("/root/ папка /inner");
+        assert_eq!(
+            selection_name(old, Path::new("/root"), None),
+            Some(OsStr::new(" папка "))
+        );
+        assert_eq!(
+            selection_name(old, old, Some(OsStr::new("x"))),
+            Some(OsStr::new("x"))
+        );
+        assert_eq!(
+            selection_name(old, &old.join("child"), Some(OsStr::new("x"))),
+            None
+        );
+    }
+}

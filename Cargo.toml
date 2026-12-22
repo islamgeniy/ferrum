@@ -3,3 +3,16 @@ name = "ferrum"
 version = "0.1.0-dev"
 edition = "2021"
 publish = false
+default-run = "ferrum"
+
+[features]
+gui = ["dep:gpui", "dep:async-channel"]
+
+[dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["runtime_shaders", "font-kit"], optional = true }
+async-channel = { version = "2", optional = true }
+
+[[bin]]
+name = "ferrum-gui"
+path = "src/bin/ferrum-gui.rs"
+required-features = ["gui"]

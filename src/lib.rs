@@ -49,6 +49,11 @@ impl Browser {
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
+
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

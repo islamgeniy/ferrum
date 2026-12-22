@@ -108,7 +108,21 @@ impl BackgroundBrowser {
     /// Resolve commands against the displayed listing, never a pending scan.
     pub fn request(&mut self, command: &str) -> io::Result<()> {
         let browser = self.current().ok_or(io::ErrorKind::WouldBlock)?;
-        let job = browser.plan(command)?;
+        self.enqueue(browser.plan(command)?);
+        Ok(())
+    }
+
+    /// Navigate to a parent breadcrumb of the displayed directory.
+    pub fn ancestor(&mut self, path: PathBuf) -> io::Result<()> {
+        let browser = self.current().ok_or(io::ErrorKind::WouldBlock)?;
+        if !browser.path().ancestors().skip(1).any(|a| a == path) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.enqueue(Scan::List(path, browser.hidden));
+        Ok(())
+    }
+
+    fn enqueue(&self, job: Scan) {
         let (lock, ready) = &*self.shared;
         let mut state = lock.lock().unwrap();
         state.pending = Some(job);
@@ -116,7 +130,6 @@ impl BackgroundBrowser {
         drop(state);
         ready.notify_one();
         drop(obsolete);
-        Ok(())
     }
 
     pub fn poll(&mut self) -> Option<io::Result<()>> {
@@ -216,6 +229,42 @@ mod tests {
         );
         assert!(!browser.current().unwrap().hidden);
         assert!(browser.poll().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn breadcrumbs_only_accept_parents_and_preserve_hidden_files() -> io::Result<()> {
+        let (wake, notified) = mpsc::channel();
+        let mut browser = BackgroundBrowser::start(
+            "/root/child/leaf".into(),
+            move || wake.send(()).unwrap(),
+            |job| {
+                let (path, hidden) = match job {
+                    Scan::Open(path) => (path, true),
+                    Scan::List(path, hidden) => (path, hidden),
+                    Scan::Enter(..) => panic!("unexpected directory selection"),
+                };
+                Ok(Browser {
+                    path,
+                    entries: Vec::new(),
+                    hidden,
+                })
+            },
+        )?;
+        notified.recv_timeout(TIMEOUT).unwrap();
+        browser.poll().unwrap()?;
+        for invalid in ["", "/roo", "/root/child/leaf", "/root/sibling", "/root/.."] {
+            assert_eq!(
+                browser.ancestor(invalid.into()).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        browser.ancestor("/root".into())?;
+        notified.recv_timeout(TIMEOUT).unwrap();
+        browser.poll().unwrap()?;
+        let current = browser.current().unwrap();
+        assert_eq!(current.path(), std::path::Path::new("/root"));
+        assert!(current.hidden);
         Ok(())
     }
 
