@@ -22,7 +22,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Keep filesystem logic in `src/lib.rs`. The terminal adapter in `src/main.rs` lets us exercise navigation before adding GPUI. The prototype reads and sorts a whole directory synchronously. Large-directory responsiveness remains unmeasured.
+Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. The terminal adapter in `src/main.rs` lets us exercise navigation before adding GPUI. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. Large-directory responsiveness remains unmeasured.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

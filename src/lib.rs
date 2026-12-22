@@ -1,5 +1,9 @@
 use std::{ffi::OsString, fs, io, path::PathBuf};
 
+mod scan;
+pub use scan::BackgroundBrowser;
+use scan::Scan;
+
 #[derive(Debug)]
 pub struct Entry {
     pub name: OsString,
@@ -50,6 +54,11 @@ impl Browser {
     }
 
     pub fn navigate(&mut self, command: &str) -> io::Result<()> {
+        *self = self.plan(command)?.run()?;
+        Ok(())
+    }
+
+    fn plan(&self, command: &str) -> io::Result<Scan> {
         let mut hidden = self.hidden;
         let mut path = self.path.clone();
         match command {
@@ -69,18 +78,10 @@ impl Browser {
                         io::Error::new(io::ErrorKind::InvalidInput, "Выберите номер папки")
                     })?;
                 path.push(&entry.name);
-                // A cached directory may have been replaced since the last scan.
-                if fs::symlink_metadata(&path)?.is_symlink() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Нельзя открыть символическую ссылку",
-                    ));
-                }
+                return Ok(Scan::Enter(path, hidden));
             }
         }
-        // Replace the current listing only after the new scan succeeds.
-        *self = Self::scan(path, hidden)?;
-        Ok(())
+        Ok(Scan::List(path, hidden))
     }
 }
 

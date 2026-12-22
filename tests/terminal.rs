@@ -119,3 +119,27 @@ fn eof_exits_after_first_listing() -> io::Result<()> {
     assert_eq!(output.matches(&format!("{:?}", root.0)).count(), 1);
     Ok(())
 }
+
+#[test]
+fn piped_commands_use_the_previous_listing() -> io::Result<()> {
+    let root = Fixture::new("pipeline")?;
+    fs::create_dir_all(root.0.join("outer/inner"))?;
+    let (output, errors) = root.run(|mut input, output| {
+        writeln!(input, "1\n1\n..\nq")?;
+        drop(input);
+        for relative in ["", "outer", "outer/inner", "outer"] {
+            let path = if relative.is_empty() {
+                root.0.clone()
+            } else {
+                root.0.join(relative)
+            };
+            assert!(listing(output)?
+                .trim_start()
+                .starts_with(&format!("{path:?}")));
+        }
+        Ok(())
+    })?;
+    assert!(output.trim().is_empty());
+    assert!(errors.is_empty());
+    Ok(())
+}
