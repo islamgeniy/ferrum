@@ -22,6 +22,8 @@ impl Browser {
     }
 
     fn scan(path: PathBuf, hidden: bool) -> io::Result<Self> {
+        #[cfg(feature = "benchmark")]
+        let scan_start = std::time::Instant::now();
         let mut entries = Vec::new();
         for item in fs::read_dir(&path)? {
             let item = item?;
@@ -33,12 +35,24 @@ impl Browser {
                 });
             }
         }
+        #[cfg(feature = "benchmark")]
+        let sort_start = std::time::Instant::now();
         entries.sort_unstable_by(|a, b| {
             b.kind
                 .is_dir()
                 .cmp(&a.kind.is_dir())
                 .then_with(|| a.name.cmp(&b.name))
         });
+        #[cfg(feature = "benchmark")]
+        if std::env::var_os("FERRUM_BENCH").is_some() {
+            let end = std::time::Instant::now();
+            eprintln!(
+                "entries={} scan_and_sort_ms={:.3} sort_ms={:.3}",
+                entries.len(),
+                (end - scan_start).as_secs_f64() * 1000.,
+                (end - sort_start).as_secs_f64() * 1000.
+            );
+        }
         Ok(Self {
             path,
             entries,

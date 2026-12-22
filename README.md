@@ -28,7 +28,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. Large-directory responsiveness remains unmeasured.
+Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

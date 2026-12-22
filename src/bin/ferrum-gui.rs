@@ -10,6 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "benchmark")]
+#[path = "../benchmark.rs"]
+mod benchmark;
+
 const PAPER: u32 = 0xffffff;
 const PANEL: u32 = 0xf5f6fa;
 const INK: u32 = 0x202334;
@@ -103,6 +107,8 @@ impl Explorer {
         match result {
             Err(error) => self.error = Some(format!("Could not read folder · {error}")),
             Ok(()) => {
+                #[cfg(feature = "benchmark")]
+                benchmark::loaded();
                 let current = self.browser.current().unwrap();
                 let wanted = previous
                     .as_ref()
@@ -293,6 +299,10 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.browser.current().map_or(0, |b| b.entries().len());
+        #[cfg(feature = "benchmark")]
+        if count > 0 && benchmark::frame(window, &self.scroll, count) {
+            self.act(Action::Refresh, cx);
+        }
         let compact = window.viewport_size().width < px(630.);
         let browser = self.browser.current();
         let path = browser.map_or(self.initial.as_path(), Browser::path);
@@ -401,6 +411,10 @@ impl Render for Explorer {
                             "files",
                             count,
                             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                #[cfg(feature = "benchmark")]
+                                if !range.is_empty() {
+                                    benchmark::row();
+                                }
                                 let entries = this.browser.current().unwrap().entries();
                                 range
                                     .map(|i| this.row(i, &entries[i], cx))
@@ -450,6 +464,8 @@ fn button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
 }
 
 fn main() {
+    #[cfg(feature = "benchmark")]
+    benchmark::start();
     let initial = std::env::args_os()
         .nth(1)
         .map_or_else(|| PathBuf::from("."), PathBuf::from);

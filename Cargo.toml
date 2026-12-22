@@ -6,6 +6,7 @@ publish = false
 default-run = "ferrum"
 
 [features]
+benchmark = ["gui"]
 gui = ["dep:gpui", "dep:async-channel"]
 
 [dependencies]
