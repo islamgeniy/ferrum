@@ -1,0 +1,27 @@
+# Ferrum
+
+Ferrum is a keyboard-first file manager for macOS written in Rust. It runs alongside Finder. The first goal is to browse a large project directory, enter a folder and return without losing your place.
+
+## Prototype
+
+The first build is a read-only terminal browser. A GPUI window is planned for v0.1. No indexing, file modification or system integration is required to try the core.
+
+With stable Rust and Cargo installed, run from the repository root:
+
+```sh
+cargo run -- .
+```
+
+Enter a directory number to open it, `..` to go up, `h` to toggle dotfiles, `r` to refresh or `q` to quit. Commands require Return. Directories appear first. Symlinks are labelled and cannot be entered from the list.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Keep filesystem logic in `src/lib.rs`. The terminal adapter in `src/main.rs` lets us exercise navigation before adding GPUI. The prototype reads and sorts a whole directory synchronously. Large-directory responsiveness remains unmeasured.
+
+See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
