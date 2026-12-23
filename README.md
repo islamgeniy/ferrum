@@ -46,6 +46,12 @@ The first nonempty query starts a background index for that folder and its subfo
 
 While a query is active, Ferrum checks directory metadata about every 1.5 seconds and rescans changed folders. This also runs in a background tab. Large trees and slow disks can take longer. Clearing the query pauses updates. Regular folder listings still use ⌘R to refresh.
 
+## Command palette
+
+While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the bottom bar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
+
+For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input. The palette also offers preview for regular files, Git status, search, hidden files and reload.
+
 ## File previews
 
 Select a regular file and press Space, Return or double-click it. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.

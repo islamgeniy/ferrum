@@ -33,3 +33,9 @@ Each release builds on the previous one. The first usable graphical build is v0.
 2. Press ⌘F and type `md`. Check that the two visible matches show their respective parent folders.
 3. In Finder rename `Project.md` to `Updated.md` and remove `Notes.md`. Keep the query open. After the next refresh, only `Design/Updated.md` should remain.
 4. Press Return and verify that Ferrum selects `Updated.md` inside Design. Go back, enable dotfiles and repeat the search. The hidden match should now appear too.
+
+## v0.5 developer tools check
+
+1. Select a UTF-8 file and press Space. Close with Escape and verify the selection remains. Repeat with a PNG. Try a binary file to check the unavailable state.
+2. In a trusted disposable repository with staged, modified and untracked items, press ⌘G. Compare the branch, row labels and total with `git status --short --branch --no-renames -- .`. Change a file, press ⌘R and check the new snapshot.
+3. In split view, focus a folder whose name contains a space. Press ⌘K, type `term` and press Return. Check that the new Terminal session starts in that folder. Repeat from the other pane. Check that Escape cancels the palette without running a command.

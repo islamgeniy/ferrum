@@ -21,6 +21,8 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../palette.rs"]
+mod palette;
 #[path = "../preview.rs"]
 mod preview;
 #[path = "../search.rs"]
@@ -40,6 +42,7 @@ const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
     git: Option<git_status::Snapshot>,
+    palette: Option<palette::Palette>,
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
     history: History,
@@ -111,6 +114,7 @@ impl Explorer {
         .detach();
         Self {
             git: None,
+            palette: None,
             preview: None,
             search: None,
             history: History::default(),
@@ -261,6 +265,17 @@ impl Explorer {
         }
         if self.search.is_some() {
             self.search_key(key, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if key.modifiers.platform && (key.key == "k" || (key.modifiers.shift && key.key == "p")) {
+            self.toggle_palette(cx);
+            window.prevent_default();
+            return;
+        }
+        if self.palette.is_some() {
+            self.palette_key(key, cx);
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -424,6 +439,9 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(palette) = &self.palette {
+            return palette.render(self, cx).into_any_element();
+        }
         if let Some(preview) = &self.preview {
             return preview.render(self, cx).into_any_element();
         }
@@ -634,11 +652,10 @@ impl Render for Explorer {
                         )
                     })
                     .when(browser.is_some(), |d| {
-                        d.child(if compact {
-                            "↩ Open   ⌘↑ Up"
-                        } else {
-                            "↑↓ Select     ↩ Open folder     ⌘↑ Parent"
-                        })
+                        d.when(!compact, |d| d.child("↩ Open     ⌘↑ Parent")).child(
+                            button("show-commands", if compact { "⌘K" } else { "Commands  ⌘K" })
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
+                        )
                     }),
             )
             .into_any_element()
