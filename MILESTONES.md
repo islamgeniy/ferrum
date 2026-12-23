@@ -19,3 +19,10 @@ Each release builds on the previous one. The first usable graphical build is v0.
 3. Move scanning off the UI thread. Discard stale results when the user changes folders.
 4. Render visible rows in GPUI, add breadcrumbs and restore selection on return.
 5. Benchmark a disposable 100,000-entry folder in release mode. Record Mac model, OS, time to first row, full sort time, peak memory and frame times during scrolling. Compare cold and warm runs separately.
+
+## v0.3 navigation check
+
+1. Open a folder with two subfolders and several screens of files. Enter the first subfolder, scroll down and select a file. Note the first visible row.
+2. Press ⌘T, go up and enter the second subfolder. Use Control-Tab to return. Check the selected file and first visible row, then use ⌘[ and ⌘] to go back and forward.
+3. Choose Split. In the new pane, go up and select a different row. Press Tab and move the selection. Only the pane with the blue highlight should respond.
+4. Choose Single, then Split. Check both listings and selections. Close a tab with ⌘W and verify the other pane keeps its tabs and history.

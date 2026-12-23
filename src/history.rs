@@ -1,0 +1,249 @@
+use ferrum::{BackgroundBrowser, Browser};
+use gpui::{Pixels, Point, UniformListScrollHandle};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Back,
+    Forward,
+}
+
+pub(super) struct Position {
+    path: PathBuf,
+    hidden: bool,
+    selected: Option<OsString>,
+    index: usize,
+    offset: Point<Pixels>,
+}
+
+impl Position {
+    pub(super) fn selection_on(&self, path: &Path) -> Option<&OsStr> {
+        super::selection_name(&self.path, path, self.selected.as_deref())
+    }
+
+    fn restore(self, current: &Browser, scroll: &UniformListScrollHandle) -> usize {
+        let mut state = scroll.0.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.base_handle.set_offset(self.offset);
+        drop(state);
+        let entries = current.entries();
+        if let Some(index) = self
+            .selected
+            .and_then(|name| entries.iter().position(|e| e.name == name))
+        {
+            return index;
+        }
+        // The selected entry disappeared. Select its nearest surviving neighbor
+        // and make sure the replacement is visible before the next file action.
+        let index = self.index.min(entries.len().saturating_sub(1));
+        if !entries.is_empty() {
+            scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
+        }
+        index
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    back: Vec<Position>,
+    forward: Vec<Position>,
+    pending: Option<Direction>,
+}
+
+impl History {
+    pub(super) fn capture(
+        current: Option<&Browser>,
+        selected: usize,
+        scroll: &UniformListScrollHandle,
+    ) -> Option<Position> {
+        let current = current?;
+        Some(Position {
+            path: current.path().to_owned(),
+            hidden: current.hidden(),
+            selected: current
+                .entries()
+                .get(selected)
+                .map(|entry| entry.name.clone()),
+            index: selected,
+            offset: scroll.0.borrow().base_handle.offset(),
+        })
+    }
+
+    fn target(&self, direction: Direction) -> Option<&Position> {
+        match direction {
+            Direction::Back => self.back.last(),
+            Direction::Forward => self.forward.last(),
+        }
+    }
+
+    pub(super) fn can(&self, direction: Direction) -> bool {
+        self.target(direction).is_some()
+    }
+
+    pub(super) fn request(
+        &mut self,
+        direction: Direction,
+        browser: &mut BackgroundBrowser,
+    ) -> io::Result<()> {
+        let target = self.target(direction).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "No folder in that direction")
+        })?;
+        browser.revisit(target.path.clone(), target.hidden)?;
+        self.pending = Some(direction);
+        Ok(())
+    }
+
+    // A failed or superseded request leaves both stacks untouched.
+    pub(super) fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
+    pub(super) fn success(
+        &mut self,
+        previous: Option<Position>,
+        current: &Browser,
+        scroll: &UniformListScrollHandle,
+    ) -> Option<usize> {
+        let direction = self.pending.take();
+        let previous = previous?;
+        if previous.path == current.path() {
+            return None; // Refresh and dotfile toggles are not new visits.
+        }
+        let Some(direction) = direction.filter(|&dir| {
+            self.target(dir)
+                .is_some_and(|p| p.path == current.path() && p.hidden == current.hidden())
+        }) else {
+            self.back.push(previous);
+            self.forward.clear();
+            return None;
+        };
+        let (from, to) = match direction {
+            Direction::Back => (&mut self.back, &mut self.forward),
+            Direction::Forward => (&mut self.forward, &mut self.back),
+        };
+        let target = from.pop()?;
+        to.push(previous);
+        Some(target.restore(current, scroll))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction::*, *};
+    use gpui::{point, px, ScrollStrategy};
+    use std::{fs, os::unix::fs::symlink, sync::mpsc, time::Duration};
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_selection_falls_back_to_a_visible_neighbor_even_after_truncation() -> io::Result<()>
+    {
+        let path = std::env::temp_dir().join(format!("ferrum-neighbor-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let root = Fixture(path);
+        for name in ["a", "b", "c", "d"] {
+            fs::write(root.0.join(name), "")?;
+        }
+        let before = Browser::open(root.0.clone())?;
+        let scroll = UniformListScrollHandle::new();
+        let saved = |index| History::capture(Some(&before), index, &scroll).unwrap();
+        fs::remove_file(root.0.join("b"))?;
+        fs::remove_file(root.0.join("d"))?;
+        let after = Browser::open(root.0.clone())?;
+        for index in [1, 3] {
+            assert_eq!(saved(index).restore(&after, &scroll), 1);
+            assert_eq!(after.entries()[1].name, "c");
+            assert!(scroll.0.borrow().deferred_scroll_to_item.is_some());
+        }
+        fs::remove_file(root.0.join("a"))?;
+        fs::remove_file(root.0.join("c"))?;
+        let empty = Browser::open(root.0.clone())?;
+        assert_eq!(saved(3).restore(&empty, &scroll), 0);
+        assert!(scroll.0.borrow().deferred_scroll_to_item.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn restores_visits_only_after_an_accepted_scan() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("ferrum-history-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let root = Fixture(path);
+        let child = root.0.join("child");
+        fs::create_dir(&child)?;
+        fs::create_dir(root.0.join("other"))?;
+        fs::write(root.0.join(". файл "), "")?;
+        let (wake, events) = mpsc::channel();
+        let mut browser = BackgroundBrowser::open_with_notify(root.0.clone(), move || {
+            let _ = wake.send(());
+        })?;
+        let mut history = History::default();
+        let scroll = UniformListScrollHandle::new();
+        let accept = |history: &mut History, browser: &mut BackgroundBrowser, index| {
+            let previous = History::capture(browser.current(), index, &scroll);
+            events.recv_timeout(Duration::from_secs(5)).unwrap();
+            match browser.poll().unwrap() {
+                Ok(()) => Ok(history.success(previous, browser.current().unwrap(), &scroll)),
+                Err(error) => {
+                    history.cancel_pending();
+                    Err(error)
+                }
+            }
+        };
+        accept(&mut history, &mut browser, 0)?;
+        browser.request("h")?;
+        accept(&mut history, &mut browser, 0)?;
+        assert!(!history.can(Back));
+        let offset = point(px(0.), px(-47.5));
+        scroll.0.borrow().base_handle.set_offset(offset);
+        browser.request("1")?;
+        accept(&mut history, &mut browser, 2)?;
+        browser.request("h")?;
+        accept(&mut history, &mut browser, 0)?;
+        fs::write(root.0.join(". earlier"), "")?;
+        scroll.0.borrow().base_handle.set_offset(Point::default());
+        scroll.scroll_to_item(0, ScrollStrategy::Top);
+        history.request(Back, &mut browser)?;
+        assert!(!history.can(Forward));
+        assert_eq!(accept(&mut history, &mut browser, 0)?, Some(3));
+        assert!(browser.current().unwrap().hidden());
+        assert_eq!(scroll.0.borrow().base_handle.offset(), offset);
+        assert!(scroll.0.borrow().deferred_scroll_to_item.is_none());
+
+        fs::rename(&child, root.0.join("saved"))?;
+        symlink("other", &child)?;
+        history.request(Forward, &mut browser)?;
+        assert!(accept(&mut history, &mut browser, 3).is_err());
+        assert!(history.can(Forward));
+        assert!(!history.can(Back));
+        fs::remove_file(&child)?;
+        fs::rename(root.0.join("saved"), &child)?;
+        history.request(Forward, &mut browser)?;
+        assert_eq!(accept(&mut history, &mut browser, 3)?, Some(0));
+        assert!(!browser.current().unwrap().hidden());
+        history.request(Back, &mut browser)?;
+        accept(&mut history, &mut browser, 0)?;
+
+        // Supersede a completed but unconsumed forward visit with a refresh.
+        history.request(Forward, &mut browser)?;
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        browser.request("r")?;
+        history.cancel_pending();
+        accept(&mut history, &mut browser, 3)?;
+        assert!(history.can(Forward));
+        browser.request("2")?;
+        accept(&mut history, &mut browser, 3)?;
+        assert!(!history.can(Forward));
+        assert!(history.can(Back));
+        Ok(())
+    }
+}

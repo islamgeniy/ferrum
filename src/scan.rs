@@ -9,6 +9,7 @@ use std::{
 pub(super) enum Scan {
     Open(PathBuf),
     Enter(PathBuf, bool),
+    Revisit(PathBuf, bool),
     List(PathBuf, bool),
 }
 
@@ -17,6 +18,17 @@ impl Scan {
         match self {
             Self::Open(path) => Browser::open(path),
             Self::List(path, hidden) => Browser::scan(path, hidden),
+            Self::Revisit(path, hidden) => {
+                // History records canonical paths. A link replacing any component
+                // must not silently redirect a previous visit to another folder.
+                if path.canonicalize()? != path {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "History path changed. Open the folder again.",
+                    ));
+                }
+                Browser::scan(path, hidden)
+            }
             Self::Enter(path, hidden) => {
                 // A cached directory may have been replaced since the last scan.
                 if fs::symlink_metadata(&path)?.is_symlink() {
@@ -119,6 +131,15 @@ impl BackgroundBrowser {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.enqueue(Scan::List(path, browser.hidden));
+        Ok(())
+    }
+
+    /// Restore a previously displayed canonical folder on the scan worker.
+    pub fn revisit(&mut self, path: PathBuf, hidden: bool) -> io::Result<()> {
+        if self.current.is_none() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.enqueue(Scan::Revisit(path, hidden));
         Ok(())
     }
 
@@ -243,7 +264,7 @@ mod tests {
                 let (path, hidden) = match job {
                     Scan::Open(path) => (path, true),
                     Scan::List(path, hidden) => (path, hidden),
-                    Scan::Enter(..) => panic!("unexpected directory selection"),
+                    Scan::Enter(..) | Scan::Revisit(..) => panic!("unexpected directory selection"),
                 };
                 Ok(Browser {
                     directory_id: (0, 0),

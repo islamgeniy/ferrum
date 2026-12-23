@@ -17,6 +17,11 @@ mod benchmark;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
+#[path = "../history.rs"]
+mod history;
+#[path = "../workspace.rs"]
+mod workspace;
+use history::{Direction, History};
 
 const PAPER: u32 = 0xffffff;
 const PANEL: u32 = 0xf5f6fa;
@@ -26,6 +31,8 @@ const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
+    history: History,
+    split: bool,
     browser: BackgroundBrowser,
     initial: PathBuf,
     wake: async_channel::Sender<()>,
@@ -67,6 +74,7 @@ fn display(name: &OsStr) -> String {
 }
 
 enum Action {
+    Travel(Direction),
     Parent,
     Jump(PathBuf),
     Enter,
@@ -76,10 +84,6 @@ enum Action {
 
 impl Explorer {
     fn new(initial: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.upgrade().is_none_or(|v| !v.read(cx).busy)
-        });
         let focus = cx.focus_handle();
         focus.focus(window);
         let (wake, events) = async_channel::bounded(1);
@@ -93,6 +97,8 @@ impl Explorer {
         })
         .detach();
         Self {
+            history: History::default(),
+            split: false,
             browser,
             initial,
             wake,
@@ -107,20 +113,24 @@ impl Explorer {
         }
     }
 
+    fn path(&self) -> &Path {
+        self.browser
+            .current()
+            .map_or(self.initial.as_path(), Browser::path)
+    }
+
     fn complete(&mut self, cx: &mut Context<Self>) {
-        let previous = self.browser.current().map(|b| {
-            (
-                b.path().to_owned(),
-                b.entries().get(self.selected).map(|e| e.name.clone()),
-            )
-        });
+        let position = History::capture(self.browser.current(), self.selected, &self.scroll);
         let Some(result) = self.browser.poll() else {
             return;
         };
         self.loading = false;
         let reveal = self.reveal.take();
         match result {
-            Err(error) => self.error = Some(format!("Could not read folder · {error}")),
+            Err(error) => {
+                self.history.cancel_pending();
+                self.error = Some(format!("Could not read folder · {error}"));
+            }
             Ok(()) => {
                 #[cfg(feature = "benchmark")]
                 benchmark::loaded();
@@ -129,17 +139,18 @@ impl Explorer {
                     .as_ref()
                     .filter(|p| p.parent() == Some(current.path()))
                     .and_then(|p| p.file_name())
-                    .or_else(|| {
-                        previous.as_ref().and_then(|(old, name)| {
-                            selection_name(old, current.path(), name.as_deref())
-                        })
-                    });
-                self.selected = wanted
-                    .and_then(|name| current.entries().iter().position(|e| e.name == name))
-                    .unwrap_or(0);
-                if !current.entries().is_empty() {
-                    self.scroll
-                        .scroll_to_item(self.selected, ScrollStrategy::Center);
+                    .or_else(|| position.as_ref()?.selection_on(current.path()))
+                    .map(OsStr::to_owned);
+                if let Some(index) = self.history.success(position, current, &self.scroll) {
+                    self.selected = index;
+                } else {
+                    self.selected = wanted
+                        .and_then(|name| current.entries().iter().position(|e| e.name == name))
+                        .unwrap_or(0);
+                    if !current.entries().is_empty() {
+                        self.scroll
+                            .scroll_to_item(self.selected, ScrollStrategy::Center);
+                    }
                 }
                 self.error = None;
             }
@@ -172,6 +183,7 @@ impl Explorer {
             return Ok(());
         };
         match action {
+            Action::Travel(direction) => self.history.request(direction, &mut self.browser),
             Action::Jump(path) => self.browser.ancestor(path),
             Action::Hidden => self.browser.request("h"),
             Action::Refresh => self.browser.request("r"),
@@ -197,8 +209,12 @@ impl Explorer {
             return;
         }
         self.notice = None;
+        let travel = matches!(action, Action::Travel(_));
         match self.navigate(action) {
             Ok(()) => {
+                if !travel {
+                    self.history.cancel_pending();
+                }
                 self.loading = true;
                 self.error = None;
             }
@@ -217,10 +233,8 @@ impl Explorer {
             return;
         }
         let action = match (key.modifiers.platform, key.key.as_str()) {
-            (true, "w" | "q") => {
-                window.remove_window();
-                return;
-            }
+            (true, "[" | "left") => Action::Travel(Direction::Back),
+            (true, "]" | "right") => Action::Travel(Direction::Forward),
             (true, "up") | (false, "backspace" | "left") => Action::Parent,
             (true, ".") => Action::Hidden,
             (true, "r") => Action::Refresh,
@@ -256,7 +270,13 @@ impl Explorer {
         self.act(action, cx);
     }
 
-    fn row(&self, index: usize, entry: &Entry, cx: &mut Context<Self>) -> impl IntoElement {
+    fn row(
+        &self,
+        index: usize,
+        entry: &Entry,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = self.selected == index;
         let folder = entry.kind.is_dir();
         let kind = if folder {
@@ -268,7 +288,7 @@ impl Explorer {
         } else {
             "Other"
         };
-        let icon = if selected {
+        let icon = if selected && focused {
             PAPER
         } else if folder {
             INDIGO
@@ -284,7 +304,10 @@ impl Explorer {
             .items_center()
             .gap_3()
             .rounded_md()
-            .when(selected, |row| row.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
+            .when(selected && focused, |row| {
+                row.bg(rgb(INDIGO)).text_color(rgb(PAPER))
+            })
+            .when(selected && !focused, |row| row.bg(rgb(0xe6e8f1)))
             .when(!selected, |row| row.hover(|s| s.bg(rgb(PANEL))))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.busy {
@@ -338,9 +361,9 @@ impl Render for Explorer {
         if count > 0 && benchmark::frame(window, &self.scroll, count) {
             self.act(Action::Refresh, cx);
         }
-        let compact = window.viewport_size().width < px(630.);
+        let compact = self.split || window.viewport_size().width < px(630.);
         let browser = self.browser.current();
-        let path = browser.map_or(self.initial.as_path(), Browser::path);
+        let path = self.path();
         let hidden = browser.is_some_and(Browser::hidden);
         let mut crumbs = div()
             .flex_1()
@@ -383,6 +406,24 @@ impl Render for Explorer {
             .flex_none()
             .bg(rgb(PANEL))
             .child(
+                button("back", "←")
+                    .when(!self.history.can(Direction::Back), |d| d.opacity(0.35))
+                    .when(self.history.can(Direction::Back), |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.act(Action::Travel(Direction::Back), cx)
+                        }))
+                    }),
+            )
+            .child(
+                button("forward", "→")
+                    .when(!self.history.can(Direction::Forward), |d| d.opacity(0.35))
+                    .when(self.history.can(Direction::Forward), |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.act(Action::Travel(Direction::Forward), cx)
+                        }))
+                    }),
+            )
+            .child(
                 button("up", "↑")
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::Parent, cx))),
             )
@@ -415,6 +456,7 @@ impl Render for Explorer {
             .size_full()
             .flex()
             .flex_col()
+            .id(("explorer", cx.entity_id()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .bg(rgb(PAPER))
@@ -450,14 +492,15 @@ impl Render for Explorer {
                         uniform_list(
                             "files",
                             count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                                 #[cfg(feature = "benchmark")]
                                 if !range.is_empty() {
                                     benchmark::row();
                                 }
+                                let focused = this.focus.is_focused(window);
                                 let entries = this.browser.current().unwrap().entries();
                                 range
-                                    .map(|i| this.row(i, &entries[i], cx))
+                                    .map(|i| this.row(i, &entries[i], focused, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -519,7 +562,7 @@ fn main() {
             },
             move |window, cx| {
                 window.set_window_title("Ferrum");
-                cx.new(|cx| Explorer::new(initial, window, cx))
+                cx.new(|cx| workspace::Workspace::new(initial, window, cx))
             },
         )
         .expect("Cannot open Ferrum window");

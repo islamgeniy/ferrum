@@ -131,7 +131,7 @@ impl Explorer {
             .flex()
             .flex_wrap()
             .items_center()
-            .px_3()
+            .px(px(if compact { 6. } else { 12. }))
             .py_1()
             .border_b_1()
             .border_color(rgb(0xe0e2ec));
@@ -150,7 +150,7 @@ impl Explorer {
                     .id(label)
                     .flex()
                     .gap_1()
-                    .px_2()
+                    .px(px(if compact { 5. } else { 8. }))
                     .py_1()
                     .rounded_md()
                     .text_size(px(13.))

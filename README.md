@@ -20,6 +20,20 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click a folder to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
+## Tabs and split view
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘T / ⌘W | Open a fresh tab in the current folder / close the active tab |
+| Control-Tab / Control-Shift-Tab | Next / previous tab in this pane |
+| ⌘\\ | Show both panes or keep just the focused pane visible |
+| Tab | Switch focus between visible panes |
+| ⌘[ / ⌘] or ⌘← / ⌘→ | Go back / forward in this tab |
+
+The first split opens the same folder in a new pane. Click a pane to focus it. The blue selection receives keyboard commands. Each tab keeps its own selection, scroll position, dotfile setting and history for this window. Single hides the other pane with its tabs intact. Closing the last tab in one pane reveals the remaining pane. Closing the last tab in the window quits Ferrum.
+
+Back and Forward rescan the folder before restoring your place. A failed scan leaves you on the current listing so you can retry. If the selected name has disappeared, Ferrum selects the item at the saved row or the last remaining item. Use ⌘R to refresh another tab or pane after a file operation.
+
 ## File actions on macOS
 
 Select one item and use the action bar or a shortcut.
