@@ -10,6 +10,7 @@ pub(super) enum Scan {
     Open(PathBuf),
     Enter(PathBuf, bool),
     Revisit(PathBuf, bool),
+    Reveal(PathBuf, bool, u64),
     List(PathBuf, bool),
 }
 
@@ -18,13 +19,29 @@ impl Scan {
         match self {
             Self::Open(path) => Browser::open(path),
             Self::List(path, hidden) => Browser::scan(path, hidden),
+            Self::Reveal(path, hidden, inode) => {
+                let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+                let folder = Self::Revisit(parent.to_owned(), hidden).run()?;
+                let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+                if !folder
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.name == name && entry.inode == inode)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "Search result changed. Try again.",
+                    ));
+                }
+                Ok(folder)
+            }
             Self::Revisit(path, hidden) => {
                 // History records canonical paths. A link replacing any component
                 // must not silently redirect a previous visit to another folder.
                 if path.canonicalize()? != path {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "History path changed. Open the folder again.",
+                        "Folder path changed. Open the folder again.",
                     ));
                 }
                 Browser::scan(path, hidden)
@@ -140,6 +157,25 @@ impl BackgroundBrowser {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.enqueue(Scan::Revisit(path, hidden));
+        Ok(())
+    }
+
+    /// Reveal a search hit only if it still belongs to this tree and listing.
+    pub fn reveal(&mut self, relative: &std::path::Path, inode: u64) -> io::Result<()> {
+        let browser = self.current().ok_or(io::ErrorKind::WouldBlock)?;
+        if relative.as_os_str().is_empty()
+            || !relative.components().all(|part| {
+                matches!(part, std::path::Component::Normal(name)
+                if browser.hidden || !name.as_encoded_bytes().starts_with(b"."))
+            })
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.enqueue(Scan::Reveal(
+            browser.path().join(relative),
+            browser.hidden,
+            inode,
+        ));
         Ok(())
     }
 
@@ -264,7 +300,9 @@ mod tests {
                 let (path, hidden) = match job {
                     Scan::Open(path) => (path, true),
                     Scan::List(path, hidden) => (path, hidden),
-                    Scan::Enter(..) | Scan::Revisit(..) => panic!("unexpected directory selection"),
+                    Scan::Enter(..) | Scan::Revisit(..) | Scan::Reveal(..) => {
+                        panic!("unexpected directory selection")
+                    }
                 };
                 Ok(Browser {
                     directory_id: (0, 0),

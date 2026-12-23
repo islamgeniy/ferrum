@@ -1,13 +1,13 @@
 [package]
 name = "ferrum"
-version = "0.3.0-dev"
+version = "0.4.0-dev"
 edition = "2021"
 publish = false
 default-run = "ferrum"
 
 [features]
 benchmark = ["gui"]
-gui = ["dep:gpui", "dep:async-channel", "dep:objc2-app-kit"]
+gui = ["dep:gpui", "dep:async-channel", "dep:objc2-app-kit", "dep:rustix"]
 
 [dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["runtime_shaders", "font-kit"], optional = true }
@@ -22,4 +22,5 @@ required-features = ["gui"]
 objc2-foundation = "0.3"
 objc2 = "0.6"
 libc = "0.2"
+rustix = { version = "1", features = ["fs"], optional = true }
 objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication"] }

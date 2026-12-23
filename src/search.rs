@@ -1,0 +1,423 @@
+//! A search owns one in-memory index. Only the worker touches the filesystem.
+use rustix::fs::{statat, AtFlags, Dir, FileType};
+use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
+    fs::File,
+    io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+    sync::mpsc::{self, RecvTimeoutError, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) const INTERVAL: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Hit {
+    pub path: PathBuf, // relative to the opted-in folder
+    pub kind: FileType,
+    pub inode: u64,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct Results {
+    pub hits: Vec<Hit>,
+    pub indexed: usize,
+    pub skipped: usize,
+}
+
+struct Item {
+    name: OsString,
+    folded: String,
+    kind: FileType,
+    inode: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    id: (u64, u64),
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+struct Listing {
+    stamp: Stamp,
+    items: Vec<Item>,
+    children: Vec<OsString>,
+}
+
+struct Index {
+    root: PathBuf,
+    id: (u64, u64),
+    hidden: bool,
+    folders: BTreeMap<PathBuf, Listing>,
+    skipped: usize,
+}
+
+impl Index {
+    fn read(&self, file: File, stamp: Stamp, closed: &impl Fn() -> bool) -> io::Result<Listing> {
+        let mut items = Vec::new();
+        let mut children = Vec::new();
+        for entry in Dir::read_from(&file)? {
+            if closed() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let entry = entry?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes == b"." || bytes == b".." || (!self.hidden && bytes.starts_with(b".")) {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                FileType::Unknown => {
+                    let stat = statat(&file, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?;
+                    FileType::from_raw_mode(stat.st_mode)
+                }
+                kind => kind,
+            };
+            let name = OsStr::from_bytes(bytes).to_owned();
+            if kind == FileType::Directory {
+                children.push(name.clone());
+            }
+            items.push(Item {
+                folded: name.to_string_lossy().to_lowercase(),
+                name,
+                kind,
+                inode: entry.ino(),
+            });
+        }
+        items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(Listing {
+            stamp,
+            items,
+            children,
+        })
+    }
+
+    fn folder(
+        &mut self,
+        relative: &Path,
+        closed: &impl Fn() -> bool,
+    ) -> io::Result<(Listing, bool)> {
+        // Refuse a link substituted for *any* component since the parent scan.
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+            .open(self.root.join(relative))?;
+        let meta = file.metadata()?;
+        let stamp = Stamp {
+            id: (meta.dev(), meta.ino()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        };
+        if relative.as_os_str().is_empty() && self.id != stamp.id {
+            return Err(io::Error::other(
+                "Folder changed. Reload it before searching again.",
+            ));
+        }
+        if let Some(old) = self
+            .folders
+            .remove(relative)
+            .filter(|old| old.stamp == stamp)
+        {
+            return Ok((old, false));
+        }
+        self.read(file, stamp, closed)
+            .map(|listing| (listing, true))
+    }
+
+    fn refresh(&mut self, closed: &impl Fn() -> bool) -> io::Result<bool> {
+        let mut pending = vec![PathBuf::new()];
+        let mut next = BTreeMap::new();
+        let mut skipped = 0;
+        let mut changed = false;
+        while let Some(relative) = pending.pop() {
+            if closed() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            match self.folder(&relative, closed) {
+                Ok((listing, fresh)) => {
+                    changed |= fresh;
+                    pending.extend(listing.children.iter().map(|name| relative.join(name)));
+                    next.insert(relative, listing);
+                }
+                Err(e) if relative.as_os_str().is_empty() => {
+                    self.folders.clear();
+                    return Err(e);
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        // Unvisited cache entries belong to subtrees that disappeared.
+        changed |= !self.folders.is_empty() || self.skipped != skipped;
+        self.skipped = skipped;
+        self.folders = next;
+        Ok(changed)
+    }
+
+    fn find(&self, query: &str) -> Results {
+        let needle = query.to_lowercase();
+        let mut out = Results {
+            skipped: self.skipped,
+            ..Results::default()
+        };
+        for (parent, listing) in &self.folders {
+            out.indexed += listing.items.len();
+            for item in &listing.items {
+                if item.folded.contains(&needle) {
+                    out.hits.push(Hit {
+                        path: parent.join(&item.name),
+                        kind: item.kind,
+                        inode: item.inode,
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(super) type Update = (String, io::Result<Results>);
+
+pub(super) fn start(
+    root: PathBuf,
+    id: (u64, u64),
+    hidden: bool,
+    interval: Duration,
+    updates: async_channel::Sender<Update>,
+) -> io::Result<Sender<String>> {
+    let (send, requests) = mpsc::channel::<String>();
+    thread::Builder::new()
+        .name("ferrum-search".into())
+        .spawn(move || {
+            let mut index = Index {
+                root,
+                id,
+                hidden,
+                folders: BTreeMap::new(),
+                skipped: 0,
+            };
+            let mut query = String::new();
+            let mut due = Instant::now();
+            loop {
+                let timeout = due.saturating_duration_since(Instant::now());
+                let incoming = if query.is_empty() {
+                    requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                } else {
+                    requests.recv_timeout(timeout)
+                };
+                let requested = match incoming {
+                    Ok(text) => {
+                        query = text;
+                        true
+                    }
+                    Err(RecvTimeoutError::Timeout) => false,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if query.is_empty() {
+                    continue;
+                }
+                let changed = if Instant::now() >= due || index.folders.is_empty() {
+                    let result = index.refresh(&|| updates.is_closed());
+                    due = Instant::now() + interval;
+                    result
+                } else {
+                    Ok(false)
+                };
+                if updates.is_closed() {
+                    break;
+                }
+                // Coalesce keystrokes that arrived while indexing.
+                if let Some(latest) = requests.try_iter().last() {
+                    query = latest;
+                } else if !requested && matches!(changed, Ok(false)) {
+                    continue;
+                }
+                if query.is_empty() {
+                    continue;
+                }
+                let result = changed.map(|_| index.find(&query));
+                if updates.force_send((query.clone(), result)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(send)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrum::BackgroundBrowser;
+    use std::{fs, os::unix::fs::symlink};
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new(label: &str) -> io::Result<Self> {
+            let path =
+                std::env::temp_dir().join(format!("ferrum-search-{label}-{}", std::process::id()));
+            fs::create_dir(&path)?;
+            Ok(Self(path.canonicalize()?))
+        }
+        fn index(&self, hidden: bool) -> io::Result<Index> {
+            let meta = self.0.metadata()?;
+            Ok(Index {
+                root: self.0.clone(),
+                id: (meta.dev(), meta.ino()),
+                hidden,
+                folders: BTreeMap::new(),
+                skipped: 0,
+            })
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn matches_native_names_without_following_links_or_hidden_subtrees() -> io::Result<()> {
+        let root = Fixture::new("scope")?;
+        for folder in ["one", "two", ".secret"] {
+            fs::create_dir(root.0.join(folder))?;
+            fs::write(root.0.join(folder).join("Проект 42.txt"), "")?;
+        }
+        symlink("one", root.0.join("alias"))?;
+        symlink("..", root.0.join("one/loop"))?;
+        fs::write(root.0.join(".Проект"), "")?;
+        let mut index = root.index(false)?;
+        assert!(index.refresh(&|| false)?);
+        assert!(!index.refresh(&|| false)?);
+        let found = index.find("ОЕкТ");
+        assert_eq!(found.hits.len(), 2);
+        assert_eq!(found.hits[0].path, Path::new("one/Проект 42.txt"));
+        assert_eq!(found.hits[1].path, Path::new("two/Проект 42.txt"));
+        assert_eq!(index.find("alias").hits[0].kind, FileType::Symlink);
+        assert_eq!(index.find("one").hits.len(), 1);
+        let mut all = root.index(true)?;
+        all.refresh(&|| false)?;
+        assert_eq!(all.find("проект").hits.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_redirected_and_replaced_roots_and_recovers() -> io::Result<()> {
+        let parent = Fixture::new("identity")?;
+        let root = parent.0.join("scope");
+        let saved = parent.0.join("saved");
+        fs::create_dir(&root)?;
+        fs::write(root.join("before"), "")?;
+        let mut index = parent.index(false)?;
+        index.root = root.clone();
+        index.id.1 = root.metadata()?.ino();
+        index.refresh(&|| false)?;
+        fs::rename(&root, &saved)?;
+        symlink(&saved, &root)?;
+        assert!(index.refresh(&|| false).is_err());
+        assert!(index.find("before").hits.is_empty());
+        fs::remove_file(&root)?;
+        fs::create_dir(&root)?;
+        assert!(index.refresh(&|| false).is_err());
+        fs::remove_dir(&root)?;
+        fs::rename(&saved, &root)?;
+        assert!(index.refresh(&|| false)?);
+        assert_eq!(index.find("before").hits.len(), 1);
+        assert_eq!(
+            index.refresh(&|| true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn worker_follows_renames_moves_and_deletes_without_resubmitting() -> io::Result<()> {
+        let root = Fixture::new("live")?;
+        let index = root.index(false)?;
+        fs::create_dir(root.0.join("a"))?;
+        fs::write(root.0.join("a/first-note"), "")?;
+        let (updates, rx) = async_channel::bounded(1);
+        let send = start(
+            index.root,
+            index.id,
+            false,
+            Duration::from_millis(30),
+            updates,
+        )?;
+        let wait = |q: &str, paths: &[&str]| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok((query, result)) = rx.try_recv() {
+                    let hits = result.unwrap().hits;
+                    if q == query
+                        && hits
+                            .iter()
+                            .map(|hit| hit.path.as_path())
+                            .eq(paths.iter().map(Path::new))
+                    {
+                        return;
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no update for {q} with {paths:?}");
+        };
+        send.send("first".into()).unwrap();
+        send.send("NOTE".into()).unwrap();
+        wait("NOTE", &["a/first-note"]);
+        fs::rename(root.0.join("a/first-note"), root.0.join("a/next-note"))?;
+        wait("NOTE", &["a/next-note"]);
+        fs::rename(root.0.join("a"), root.0.join("b"))?;
+        wait("NOTE", &["b/next-note"]);
+        fs::remove_file(root.0.join("b/next-note"))?;
+        wait("NOTE", &[]);
+        fs::write(root.0.join("new-note"), "")?;
+        wait("NOTE", &["new-note"]);
+        drop(send);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !rx.is_closed() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rx.is_closed());
+        Ok(())
+    }
+
+    #[test]
+    fn reveal_checks_scope_and_identity_before_replacing_the_listing() -> io::Result<()> {
+        let root = Fixture::new("reveal")?;
+        fs::create_dir(root.0.join("folder"))?;
+        let file = root.0.join("folder/report");
+        fs::write(&file, "old")?;
+        let mut index = root.index(false)?;
+        index.refresh(&|| false)?;
+        let hit = index.find("report").hits.pop().unwrap();
+        let (wake, events) = mpsc::channel();
+        let mut browser = BackgroundBrowser::open_with_notify(root.0.clone(), move || {
+            let _ = wake.send(());
+        })?;
+        let accept = |browser: &mut BackgroundBrowser| {
+            events.recv_timeout(Duration::from_secs(3)).unwrap();
+            browser.poll().unwrap()
+        };
+        accept(&mut browser)?;
+        for invalid in ["/", "../report", ".hidden/report", ""] {
+            assert!(browser.reveal(Path::new(invalid), hit.inode).is_err());
+        }
+        let saved = root.0.join("saved");
+        fs::rename(&file, &saved)?;
+        fs::write(&file, "replacement")?;
+        browser.reveal(&hit.path, hit.inode)?;
+        assert!(accept(&mut browser).is_err());
+        assert_eq!(browser.current().unwrap().path(), root.0);
+        fs::remove_file(&file)?;
+        fs::rename(&saved, &file)?;
+        browser.reveal(&hit.path, hit.inode)?;
+        accept(&mut browser)?;
+        assert_eq!(browser.current().unwrap().path(), root.0.join("folder"));
+        Ok(())
+    }
+}

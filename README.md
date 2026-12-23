@@ -34,6 +34,18 @@ The first split opens the same folder in a new pane. Click a pane to focus it. T
 
 Back and Forward rescan the folder before restoring your place. A failed scan leaves you on the current listing so you can retry. If the selected name has disappeared, Ferrum selects the item at the saved row or the last remaining item. Use ⌘R to refresh another tab or pane after a file operation.
 
+## Search the current folder
+
+Press ⌘F or choose Search in the active pane. Type part of a file or folder name. For example, `proj` finds `Project-Plan.pdf` and `my-project`. Each match shows its containing folder relative to the search root.
+
+- Use ↑ and ↓ to select a result. Return or a double-click shows the item selected in its containing folder.
+- Press ⌘A to replace the query, ⌘V to paste or ⌘Delete to clear it. Escape returns to the previous listing and selection.
+- To search dotfiles and hidden subfolders, turn on ⌘. before starting search.
+
+The first nonempty query starts a background index for that folder and its subfolders. Ferrum matches names using lowercase text. It reads directory entries and metadata, skips symlink traversal and reports folders it cannot read. The index stays in memory for this search only. Closing search or the tab discards it.
+
+While a query is active, Ferrum checks directory metadata about every 1.5 seconds and rescans changed folders. This also runs in a background tab. Large trees and slow disks can take longer. Clearing the query pauses updates. Regular folder listings still use ⌘R to refresh.
+
 ## File actions on macOS
 
 Select one item and use the action bar or a shortcut.

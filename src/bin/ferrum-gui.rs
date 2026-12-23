@@ -19,6 +19,10 @@ mod file_actions;
 use file_actions::Edit;
 #[path = "../history.rs"]
 mod history;
+#[path = "../search.rs"]
+mod search;
+#[path = "../search_view.rs"]
+mod search_view;
 #[path = "../workspace.rs"]
 mod workspace;
 use history::{Direction, History};
@@ -31,6 +35,7 @@ const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
+    search: Option<search_view::Search>,
     history: History,
     split: bool,
     browser: BackgroundBrowser,
@@ -97,6 +102,7 @@ impl Explorer {
         })
         .detach();
         Self {
+            search: None,
             history: History::default(),
             split: false,
             browser,
@@ -135,6 +141,7 @@ impl Explorer {
                 #[cfg(feature = "benchmark")]
                 benchmark::loaded();
                 let current = self.browser.current().unwrap();
+                self.search = None;
                 let wanted = reveal
                     .as_ref()
                     .filter(|p| p.parent() == Some(current.path()))
@@ -228,6 +235,16 @@ impl Explorer {
             return;
         }
         let key = &event.keystroke;
+        if self.search.is_some() {
+            self.search_key(key, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if key.modifiers.platform && key.key == "f" {
+            self.start_search(cx);
+            return;
+        }
         if let Some(edit) = Edit::shortcut(key) {
             self.edit(edit, window, cx);
             return;
@@ -356,6 +373,9 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(search) = &self.search {
+            return self.search_view(search, window, cx).into_any_element();
+        }
         let count = self.browser.current().map_or(0, |b| b.entries().len());
         #[cfg(feature = "benchmark")]
         if count > 0 && benchmark::frame(window, &self.scroll, count) {
@@ -430,6 +450,10 @@ impl Render for Explorer {
             .child(crumbs)
             .when(browser.is_some(), |d| {
                 d.child(
+                    button("search", if compact { "Find" } else { "Search  ⌘F" })
+                        .on_click(cx.listener(|this, _, _, cx| this.start_search(cx))),
+                )
+                .child(
                     button("hidden", if compact { "⌘." } else { "Hidden  ⌘." })
                         .when(hidden, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
                         .on_click(cx.listener(|this, _, _, cx| this.act(Action::Hidden, cx))),
@@ -529,6 +553,7 @@ impl Render for Explorer {
                         })
                     }),
             )
+            .into_any_element()
     }
 }
 
