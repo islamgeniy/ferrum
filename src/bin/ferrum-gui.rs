@@ -17,6 +17,8 @@ mod benchmark;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
+#[path = "../git_status.rs"]
+mod git_status;
 #[path = "../history.rs"]
 mod history;
 #[path = "../preview.rs"]
@@ -37,6 +39,7 @@ const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
+    git: Option<git_status::Snapshot>,
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
     history: History,
@@ -107,6 +110,7 @@ impl Explorer {
         })
         .detach();
         Self {
+            git: None,
             preview: None,
             search: None,
             history: History::default(),
@@ -132,6 +136,7 @@ impl Explorer {
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
+        let previous_id = self.browser.current().map(|b| b.directory_id);
         let position = History::capture(self.browser.current(), self.selected, &self.scroll);
         let Some(result) = self.browser.poll() else {
             return;
@@ -147,6 +152,8 @@ impl Explorer {
                 #[cfg(feature = "benchmark")]
                 benchmark::loaded();
                 let current = self.browser.current().unwrap();
+                let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
+                self.git = None;
                 self.search = None;
                 let wanted = reveal
                     .as_ref()
@@ -166,6 +173,9 @@ impl Explorer {
                     }
                 }
                 self.error = None;
+                if refresh_git {
+                    self.refresh_git(cx);
+                }
             }
         }
         cx.notify();
@@ -253,6 +263,10 @@ impl Explorer {
             self.search_key(key, cx);
             window.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if key.modifiers.platform && key.key == "g" {
+            self.toggle_git(cx);
             return;
         }
         if key.modifiers.platform && key.key == "f" {
@@ -385,9 +399,22 @@ impl Explorer {
                     .truncate()
                     .child(display(&entry.name)),
             )
+            .when_some(
+                self.git.as_ref().and_then(|git| git.label(&entry.name)),
+                |d, (label, color)| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if selected && focused { PAPER } else { color }))
+                            .child(label),
+                    )
+                },
+            )
             .child(
                 div()
-                    .w(px(80.))
+                    .w(px(if self.split { 48. } else { 80. }))
                     .text_size(px(13.))
                     .when(!selected, |d| d.text_color(rgb(MUTED)))
                     .child(kind),
@@ -515,6 +542,25 @@ impl Render for Explorer {
             .text_size(px(15.))
             .child(toolbar)
             .when(browser.is_some(), |d| d.child(self.edit_bar(compact, cx)))
+            .when_some(self.git.as_ref(), |d, git| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .h(px(30.))
+                        .px_3()
+                        .gap_2()
+                        .bg(rgb(PANEL))
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED))
+                        .child(div().flex_1().min_w_0().truncate().child(git.summary()))
+                        .child(
+                            button("hide-git", "Hide")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
+                        ),
+                )
+            })
             .when_some(self.error.clone(), |d, error| {
                 d.child(div().px_4().py_2().text_color(rgb(DANGER)).child(error))
             })
@@ -572,6 +618,15 @@ impl Render for Explorer {
                     .px_4()
                     .text_size(px(13.))
                     .child(div().min_w_0().truncate().child(status))
+                    .when(browser.is_some(), |d| {
+                        d.child(
+                            button("git", if compact { "Git" } else { "Git  ⌘G" })
+                                .when(self.git.is_some(), |b| {
+                                    b.bg(rgb(INDIGO)).text_color(rgb(PAPER))
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
+                        )
+                    })
                     .when(self.can_preview(), |d| {
                         d.child(
                             button("preview", "Preview  Space")

@@ -50,6 +50,12 @@ While a query is active, Ferrum checks directory metadata about every 1.5 second
 
 Select a regular file and press Space, Return or double-click it. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
 
+## Git status
+
+In a trusted working tree, press ⌘G or click Git to show the branch and changes under the current folder. Rows show staged edits, unstaged edits, untracked paths and conflicts. Folders summarize changes beneath them. The total includes deleted paths, hidden items and both sides of renames. Submodule changes are excluded.
+
+Press ⌘R to refresh the snapshot or ⌘G to hide it. Changing folders turns it off. Ferrum runs the system Git in the background with optional locks and filesystem monitors disabled. It skips global and system Git configuration, so global ignore rules may differ from your shell. Local repository settings can still apply.
+
 ## File actions on macOS
 
 Select one item and use the action bar or a shortcut.
