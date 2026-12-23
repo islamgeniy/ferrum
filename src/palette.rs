@@ -9,6 +9,7 @@ use std::{
 enum Item {
     Terminal,
     Preview,
+    QuickLook,
     Git,
     Search,
     Hidden,
@@ -19,6 +20,7 @@ impl Item {
     fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Terminal => ("Open Terminal here", ""),
+            Self::QuickLook => ("Quick Look selection", "⌘Y"),
             Self::Preview => ("Preview selected file", "Space"),
             Self::Git => ("Toggle Git status", "⌘G"),
             Self::Search => ("Search this folder", "⌘F"),
@@ -31,7 +33,7 @@ impl Item {
 fn matches(query: &str, preview: bool) -> Vec<Item> {
     use Item::*;
     let query = query.to_lowercase();
-    [Terminal, Preview, Git, Search, Hidden, Reload]
+    [Terminal, Preview, QuickLook, Git, Search, Hidden, Reload]
         .into_iter()
         .filter(|&item| preview || item != Preview)
         .filter(|item| {
@@ -120,6 +122,7 @@ impl Explorer {
                 })
                 .detach();
             }
+            Item::QuickLook => self.quick_look(cx),
             Item::Preview => self.open_preview(cx),
             Item::Git => self.toggle_git(cx),
             Item::Search => self.start_search(cx),

@@ -56,6 +56,8 @@ For example, type `term` and press Return to open macOS Terminal in the active p
 
 Select a regular file and press Space, Return or double-click it. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
 
+Press ⌘Y or choose **Quick Look selection** from Commands to open a separate macOS Quick Look window for a file or folder. Ferrum uses the system `qlmanage -p` command and allows one Quick Look session per tab. Close the system window before previewing another item in that tab. Space still uses Ferrum’s built-in preview.
+
 ## Git status
 
 In a trusted working tree, press ⌘G or click Git to show the branch and changes under the current folder. Rows show staged edits, unstaged edits, untracked paths and conflicts. Folders summarize changes beneath them. The total includes deleted paths, hidden items and both sides of renames. Submodule changes are excluded.

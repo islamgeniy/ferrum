@@ -25,6 +25,8 @@ mod history;
 mod palette;
 #[path = "../preview.rs"]
 mod preview;
+#[path = "../quick_look.rs"]
+mod quick_look;
 #[path = "../search.rs"]
 mod search;
 #[path = "../search_view.rs"]
@@ -41,6 +43,7 @@ const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
+    quick_look_active: bool,
     git: Option<git_status::Snapshot>,
     palette: Option<palette::Palette>,
     preview: Option<preview::Preview>,
@@ -113,6 +116,7 @@ impl Explorer {
         })
         .detach();
         Self {
+            quick_look_active: false,
             git: None,
             palette: None,
             preview: None,
@@ -278,6 +282,10 @@ impl Explorer {
             self.palette_key(key, cx);
             window.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if key.modifiers.platform && key.key == "y" {
+            self.quick_look(cx);
             return;
         }
         if key.modifiers.platform && key.key == "g" {
