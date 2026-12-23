@@ -44,6 +44,16 @@ impl Operation {
         directory_id: (u64, u64),
         source_inode: Option<u64>,
     ) -> io::Result<()> {
+        self.run_checked_to(directory_id, source_inode, None)
+    }
+
+    /// Drops also carry the destination identity captured before confirmation.
+    pub fn run_checked_to(
+        self,
+        directory_id: (u64, u64),
+        source_inode: Option<u64>,
+        expected_destination: Option<(u64, u64)>,
+    ) -> io::Result<()> {
         let (path, destination, creates) = match &self {
             Self::NewFile(path) | Self::NewFolder(path) => (path, None, true),
             Self::Rename(path, to) | Self::Copy(path, to) | Self::Move(path, to) => {
@@ -55,6 +65,9 @@ impl Operation {
             return Err(changed());
         }
         let destination_id = destination.map(|p| parent_id(p)).transpose()?;
+        if expected_destination.is_some() && destination_id != expected_destination {
+            return Err(changed());
+        }
         let verify = |actual: &Path, target: Option<&Path>| {
             if actual != path
                 || target != destination.map(PathBuf::as_path)

@@ -14,6 +14,8 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../drag_drop.rs"]
+mod drag_drop;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
@@ -371,6 +373,7 @@ impl Explorer {
         };
         div()
             .id(("entry", index))
+            .map(|d| self.draggable(d, entry, cx))
             .w_full()
             .h(px(34.))
             .px_3()
@@ -561,6 +564,7 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .id(("explorer", cx.entity_id()))
+            .map(|d| self.pane_drop(d, cx))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .bg(rgb(PAPER))

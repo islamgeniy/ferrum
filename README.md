@@ -64,6 +64,10 @@ In a trusted working tree, press ⌘G or click Git to show the branch and change
 
 Press ⌘R to refresh the snapshot or ⌘G to hide it. Changing folders turns it off. Ferrum runs the system Git in the background with optional locks and filesystem monitors disabled. It skips global and system Git configuration, so global ignore rules may differ from your shell. Local repository settings can still apply.
 
+## Drag and drop
+
+Drag one file, link or folder from Finder or a Ferrum row onto a folder row, or onto the background of another pane. Check the source and destination in the confirmation dialog. Choose Copy to keep the original or Cancel to do nothing. Existing names block the copy. A dropped symlink stays a link. For moves, use ⇧⌘M. Dragging out to Finder and multi-item drops are unsupported.
+
 ## File actions on macOS
 
 Select one item and use the action bar or a shortcut.
