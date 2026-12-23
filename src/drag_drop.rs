@@ -223,7 +223,7 @@ impl Explorer {
                         this.notice = Some("Copied".into());
                     }
                     Ok(None) => (),
-                    Err(e) => this.error = Some(format!("Drop · {e}")),
+                    Err(e) => this.error = Some(recovery::describe("Drop", &e)),
                 }
                 cx.notify();
             });

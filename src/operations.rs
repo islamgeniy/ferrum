@@ -206,7 +206,27 @@ fn url(path: &Path) -> io::Result<Retained<NSURL>> {
 }
 
 fn native_error(error: Retained<NSError>) -> io::Error {
-    io::Error::other(error.localizedDescription().to_string())
+    use objc2_foundation::{
+        NSCocoaErrorDomain, NSFileReadNoPermissionError, NSFileWriteNoPermissionError,
+        NSFileWriteVolumeReadOnlyError, NSPOSIXErrorDomain,
+    };
+    let domain = error.domain();
+    // SAFETY: These are the immutable Foundation domain constants.
+    let (cocoa, posix) = unsafe { (NSCocoaErrorDomain, NSPOSIXErrorDomain) };
+    if &*domain == posix {
+        return io::Error::from_raw_os_error(error.code() as i32);
+    }
+    let code = error.code();
+    let kind = if &*domain == cocoa
+        && (code == NSFileReadNoPermissionError || code == NSFileWriteNoPermissionError)
+    {
+        io::ErrorKind::PermissionDenied
+    } else if &*domain == cocoa && code == NSFileWriteVolumeReadOnlyError {
+        io::ErrorKind::ReadOnlyFilesystem
+    } else {
+        io::ErrorKind::Other
+    };
+    io::Error::new(kind, error.localizedDescription().to_string())
 }
 
 #[cfg(test)]

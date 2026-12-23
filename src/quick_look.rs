@@ -71,7 +71,7 @@ impl Explorer {
                 let _ = send.try_send(result);
             });
         if let Err(e) = started {
-            self.error = Some(format!("Quick Look · {e}"));
+            self.error = Some(recovery::describe("Quick Look", &e));
         } else {
             self.error = None;
             self.quick_look_active = true;
@@ -84,7 +84,7 @@ impl Explorer {
                     this.quick_look_active = false;
                     if let Err(e) = result {
                         if this.browser.current().is_some_and(|b| b.directory_id == id) {
-                            this.error = Some(format!("Quick Look · {e}"));
+                            this.error = Some(recovery::describe("Quick Look", &e));
                         }
                     }
                     cx.notify();

@@ -29,6 +29,8 @@ mod palette;
 mod preview;
 #[path = "../quick_look.rs"]
 mod quick_look;
+#[path = "../recovery.rs"]
+mod recovery;
 #[path = "../search.rs"]
 mod search;
 #[path = "../search_view.rs"]
@@ -157,7 +159,7 @@ impl Explorer {
         match result {
             Err(error) => {
                 self.history.cancel_pending();
-                self.error = Some(format!("Could not read folder · {error}"));
+                self.error = Some(recovery::describe("Could not read folder", &error));
             }
             Ok(()) => {
                 #[cfg(feature = "benchmark")]

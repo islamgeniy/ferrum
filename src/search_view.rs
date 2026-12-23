@@ -73,7 +73,7 @@ impl Explorer {
                             }
                             Err(error) => {
                                 search.accept(Results::default());
-                                this.error = Some(format!("Search unavailable · {error}"));
+                                this.error = Some(recovery::describe("Search unavailable", &error));
                             }
                         }
                         cx.notify();

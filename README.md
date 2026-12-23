@@ -87,6 +87,10 @@ Cancel the dialog or press Escape to leave the filesystem unchanged. After confi
 
 The app checks the selected item and its parent again before acting. Concurrent changes can still race path-based macOS calls. Avoid changing the same item in another app during an operation. If a large transfer fails, inspect both folders before retrying.
 
+## Access errors
+
+If a folder cannot be read, the last successful listing stays on screen. Check the item’s permissions and macOS Privacy & Security settings. Retry opening the folder, or press ⌘R if the displayed folder needs to be read again. For a read-only destination, choose a writable folder. Ferrum does not change permissions or automatically repeat a failed file operation.
+
 ## Development
 
 ```sh

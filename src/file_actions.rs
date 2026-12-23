@@ -269,7 +269,7 @@ impl Explorer {
                             "An item with that name already exists. Choose another name or folder."
                                 .into()
                         } else {
-                            format!("{} failed · {error}", edit.label())
+                            recovery::describe(edit.label(), &error)
                         })
                     }
                 }

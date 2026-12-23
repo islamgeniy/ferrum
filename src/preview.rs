@@ -183,7 +183,9 @@ impl Preview {
         let (body, info) = match self.content.as_ref() {
             None => (center.child("Loading preview…"), String::new()),
             Some(Err(error)) => (
-                center.text_color(rgb(MUTED)).child(error.to_string()),
+                center
+                    .text_color(rgb(MUTED))
+                    .child(recovery::describe("Preview", error)),
                 "Preview unavailable".into(),
             ),
             Some(Ok(Content::Image(image, w, h))) => (

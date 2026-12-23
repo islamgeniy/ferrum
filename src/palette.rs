@@ -115,7 +115,7 @@ impl Explorer {
                         this.busy = false;
                         match result {
                             Ok(()) => this.notice = Some("Opened Terminal".into()),
-                            Err(error) => this.error = Some(format!("Terminal · {error}")),
+                            Err(error) => this.error = Some(recovery::describe("Terminal", &error)),
                         }
                         cx.notify();
                     });
