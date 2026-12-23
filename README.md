@@ -91,6 +91,10 @@ The app checks the selected item and its parent again before acting. Concurrent 
 
 If a folder cannot be read, the last successful listing stays on screen. Check the item’s permissions and macOS Privacy & Security settings. Retry opening the folder, or press ⌘R if the displayed folder needs to be read again. For a read-only destination, choose a writable folder. Ferrum does not change permissions or automatically repeat a failed file operation.
 
+## Disconnected volumes
+
+Press ⌘R to check the current folder. If the scan fails, Ferrum keeps the last listing visible and disables file edits and drops in that tab. Reconnect the volume at its original path and reload, or choose **Find parent** (⇧⌘↑) to open the nearest readable parent. This also works if the starting folder is missing. After leaving the folder, reconnect and press ⌘[ to return through history. Check the new listing before resuming work. Ferrum detects an unavailable folder when it scans and does not watch for ejection events.
+
 ## Development
 
 ```sh

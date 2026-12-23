@@ -104,7 +104,7 @@ impl Explorer {
         let Some(folder) = self.browser.current() else {
             return element;
         };
-        if self.busy || self.loading {
+        if self.mutations_disabled() {
             return element;
         }
         target(
@@ -123,8 +123,7 @@ impl Explorer {
         entry: &Entry,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.busy
-            || self.loading
+        if self.mutations_disabled()
             || !(entry.kind.is_file() || entry.kind.is_dir() || entry.kind.is_symlink())
         {
             return element;
@@ -170,7 +169,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || self.loading {
+        if self.mutations_disabled() {
             return;
         }
         self.busy = true;

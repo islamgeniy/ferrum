@@ -31,7 +31,10 @@ impl Browser {
     fn scan(path: PathBuf, hidden: bool) -> io::Result<Self> {
         #[cfg(feature = "benchmark")]
         let scan_start = std::time::Instant::now();
-        let directory = fs::metadata(&path)?;
+        let directory = fs::symlink_metadata(&path)?;
+        if !directory.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
         let mut entries = Vec::new();
         for item in fs::read_dir(&path)? {
             let item = item?;
@@ -63,6 +66,12 @@ impl Browser {
                 (end - scan_start).as_secs_f64() * 1000.,
                 (end - sort_start).as_secs_f64() * 1000.
             );
+        }
+        let after = fs::symlink_metadata(&path)?;
+        if (after.dev(), after.ino()) != (directory.dev(), directory.ino()) {
+            return Err(io::Error::other(
+                "Folder changed while reading. Reload to try again.",
+            ));
         }
         Ok(Self {
             directory_id: (directory.dev(), directory.ino()),

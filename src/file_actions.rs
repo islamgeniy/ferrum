@@ -143,7 +143,7 @@ impl Explorer {
             (Edit::Move, "⇧⌘M"),
             (Edit::Trash, "⌘⌫"),
         ] {
-            let disabled = self.busy || self.loading || (!has_item && !edit.creates());
+            let disabled = self.mutations_disabled() || (!has_item && !edit.creates());
             let label = edit.label();
             bar = bar.child(
                 div()
@@ -171,7 +171,7 @@ impl Explorer {
     }
 
     pub(super) fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.loading {
+        if self.mutations_disabled() {
             return;
         }
         let Some(selection) = self

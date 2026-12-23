@@ -39,3 +39,11 @@ Each release builds on the previous one. The first usable graphical build is v0.
 1. Select a UTF-8 file and press Space. Close with Escape and verify the selection remains. Repeat with a PNG. Try a binary file to check the unavailable state.
 2. In a trusted disposable repository with staged, modified and untracked items, press ⌘G. Compare the branch, row labels and total with `git status --short --branch --no-renames -- .`. Change a file, press ⌘R and check the new snapshot.
 3. In split view, focus a folder whose name contains a space. Press ⌘K, type `term` and press Return. Check that the new Terminal session starts in that folder. Repeat from the other pane. Check that Escape cancels the palette without running a command.
+
+## v0.6 macOS integration check
+
+1. Select a text file or PNG, press ⌘Y and close Quick Look. Check that Space still opens the built-in preview.
+2. Drop one disposable file from Finder or the other pane onto a folder. Cancel once, then confirm. Verify both copies match and a second drop cannot overwrite the first.
+3. Create a disposable `Demo.app/Contents` with a uniquely named text file. Check the package label and that search from outside skips the file. Press ⇧⌘O to browse inside and search again.
+4. Deny access to a disposable folder. Check that opening it preserves the last listing and a denied copy leaves the source intact. Restore access and retry.
+5. Open a nested folder in a temporary disk image. Eject the image and reload. Check the warning and disabled edits. Remount at the original path and reload. Repeat the eject and reload, then use **Find parent** to leave the missing subtree.

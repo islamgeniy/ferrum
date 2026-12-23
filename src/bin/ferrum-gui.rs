@@ -102,6 +102,7 @@ enum Action {
     Contents,
     Hidden,
     Refresh,
+    Recover,
 }
 
 impl Explorer {
@@ -201,12 +202,20 @@ impl Explorer {
             .is_some_and(|e| e.package)
     }
 
+    fn mutations_disabled(&self) -> bool {
+        self.busy || self.loading || self.browser.stale()
+    }
+
     fn navigate(&mut self, action: Action) -> io::Result<()> {
         let Some(current) = self.browser.current() else {
             if self.loading {
                 return Ok(());
             }
             let path = match action {
+                Action::Recover => {
+                    self.browser.recover_parent();
+                    return Ok(());
+                }
                 Action::Refresh => self.initial.clone(),
                 Action::Parent => self
                     .initial
@@ -226,6 +235,10 @@ impl Explorer {
             return Ok(());
         };
         match action {
+            Action::Recover => {
+                self.browser.recover_parent();
+                Ok(())
+            }
             Action::Travel(direction) => self.history.request(direction, &mut self.browser),
             Action::Jump(path) => self.browser.ancestor(path),
             Action::Hidden => self.browser.request("h"),
@@ -329,6 +342,7 @@ impl Explorer {
         let action = match (key.modifiers.platform, key.key.as_str()) {
             (true, "[" | "left") => Action::Travel(Direction::Back),
             (true, "]" | "right") => Action::Travel(Direction::Forward),
+            (true, "up") if key.modifiers.shift => Action::Recover,
             (true, "up") | (false, "backspace" | "left") => Action::Parent,
             (true, ".") => Action::Hidden,
             (true, "r") => Action::Refresh,
@@ -613,6 +627,34 @@ impl Render for Explorer {
                         .child(
                             button("hide-git", "Hide")
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
+                        ),
+                )
+            })
+            .when(self.browser.stale() && !self.loading, |d| {
+                d.child(
+                    div()
+                        .px_4()
+                        .py_1()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .bg(rgb(PANEL))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(13.))
+                                .child(if browser.is_some() {
+                                    "Listing out of date. Reload to enable edits."
+                                } else {
+                                    "Reload or go to an available folder."
+                                }),
+                        )
+                        .child(
+                            button("recover-parent", "Find parent")
+                                .text_color(rgb(INDIGO))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.act(Action::Recover, cx)),
+                                ),
                         ),
                 )
             })

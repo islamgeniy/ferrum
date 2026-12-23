@@ -9,6 +9,18 @@ pub(super) fn describe(action: &str, error: &io::Error) -> String {
         io::ErrorKind::ReadOnlyFilesystem => {
             "This volume is read-only. Choose a writable location."
         }
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::NotConnected => {
+            return format!(
+                "{action} · {error}. Check the path or reconnect the volume and retry."
+            );
+        }
+        _ if matches!(
+            error.raw_os_error(),
+            Some(libc::ENODEV | libc::ENXIO | libc::ESTALE | libc::EIO)
+        ) =>
+        {
+            return format!("{action} · {error}. Check the volume connection and retry.");
+        }
         _ => return format!("{action} · {error}"),
     };
     format!("{action} · {detail}")
@@ -57,6 +69,7 @@ mod tests {
         let denied = wait(&mut browser).unwrap_err();
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
         assert!(describe("Open", &denied).contains("Access denied"));
+        assert!(!browser.stale());
         assert_eq!(browser.current().unwrap().path(), root.0);
         assert_eq!(browser.current().unwrap().entries()[0].name, "restricted");
         fs::set_permissions(&restricted, fs::Permissions::from_mode(0o700))?;
@@ -83,6 +96,21 @@ mod tests {
         copy()?;
         assert_eq!(fs::read_to_string(&to)?, "keep");
         Ok(())
+    }
+
+    #[test]
+    fn device_errors_offer_reconnection_without_claiming_data_loss() {
+        for code in [
+            libc::ENODEV,
+            libc::ENXIO,
+            libc::ESTALE,
+            libc::EIO,
+            libc::ENOTCONN,
+            libc::ENOENT,
+        ] {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(describe("Reload", &error).contains("volume"), "{error}");
+        }
     }
 
     #[test]

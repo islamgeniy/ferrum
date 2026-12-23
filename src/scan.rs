@@ -9,7 +9,7 @@ use std::{
 pub(super) enum Scan {
     Open(PathBuf),
     Enter(PathBuf, bool),
-    Revisit(PathBuf, bool),
+    Recover(PathBuf, bool),
     Reveal(PathBuf, bool, u64),
     List(PathBuf, bool),
 }
@@ -18,10 +18,22 @@ impl Scan {
     pub(super) fn run(self) -> io::Result<Browser> {
         match self {
             Self::Open(path) => Browser::open(path),
-            Self::List(path, hidden) => Browser::scan(path, hidden),
+            Self::Recover(path, hidden) => {
+                // Never redirect through a replacement link on the way up.
+                // Keep scanning on this worker so a slow mount cannot block the UI.
+                let path = std::path::absolute(path)?;
+                let mut last = io::ErrorKind::NotFound.into();
+                for ancestor in path.ancestors().skip(1) {
+                    match Self::List(ancestor.to_owned(), hidden).run() {
+                        Ok(listing) => return Ok(listing),
+                        Err(error) => last = error,
+                    }
+                }
+                Err(last)
+            }
             Self::Reveal(path, hidden, inode) => {
                 let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-                let folder = Self::Revisit(parent.to_owned(), hidden).run()?;
+                let folder = Self::List(parent.to_owned(), hidden).run()?;
                 let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
                 if !folder
                     .entries()
@@ -35,8 +47,8 @@ impl Scan {
                 }
                 Ok(folder)
             }
-            Self::Revisit(path, hidden) => {
-                // History records canonical paths. A link replacing any component
+            Self::List(path, hidden) => {
+                // Listings use canonical paths. A link replacing any component
                 // must not silently redirect a previous visit to another folder.
                 if path.canonicalize()? != path {
                     return Err(io::Error::new(
@@ -54,7 +66,7 @@ impl Scan {
                         "Нельзя открыть символическую ссылку",
                     ));
                 }
-                Browser::scan(path, hidden)
+                Self::List(path, hidden).run()
             }
         }
     }
@@ -71,6 +83,9 @@ struct Mailbox {
 /// changes only when poll accepts a successful result.
 pub struct BackgroundBrowser {
     current: Option<Browser>,
+    initial: PathBuf,
+    refreshing: bool,
+    stale: bool,
     shared: Arc<(Mutex<Mailbox>, Condvar)>,
 }
 
@@ -92,7 +107,7 @@ impl BackgroundBrowser {
     ) -> io::Result<Self> {
         let shared = Arc::new((
             Mutex::new(Mailbox {
-                pending: Some(Scan::Open(path)),
+                pending: Some(Scan::Open(path.clone())),
                 ..Mailbox::default()
             }),
             Condvar::new(),
@@ -126,6 +141,9 @@ impl BackgroundBrowser {
             })?;
         Ok(Self {
             current: None,
+            initial: path,
+            refreshing: true,
+            stale: false,
             shared,
         })
     }
@@ -156,7 +174,7 @@ impl BackgroundBrowser {
         if self.current.is_none() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.enqueue(Scan::Revisit(path, hidden));
+        self.enqueue(Scan::List(path, hidden));
         Ok(())
     }
 
@@ -179,7 +197,22 @@ impl BackgroundBrowser {
         Ok(())
     }
 
-    fn enqueue(&self, job: Scan) {
+    /// A failed rescan leaves the old listing visible for reference only.
+    pub fn stale(&self) -> bool {
+        self.stale
+    }
+
+    /// Explicitly leave a missing subtree, including after a failed first open.
+    pub fn recover_parent(&mut self) {
+        let (path, hidden) = self
+            .current()
+            .map_or((&self.initial, false), |b| (&b.path, b.hidden));
+        self.enqueue(Scan::Recover(path.clone(), hidden));
+    }
+
+    fn enqueue(&mut self, job: Scan) {
+        self.refreshing =
+            matches!(&job, Scan::List(path, _) if self.current().is_some_and(|b| b.path() == path));
         let (lock, ready) = &*self.shared;
         let mut state = lock.lock().unwrap();
         state.pending = Some(job);
@@ -191,7 +224,17 @@ impl BackgroundBrowser {
 
     pub fn poll(&mut self) -> Option<io::Result<()>> {
         let result = self.shared.0.lock().unwrap().completed.take()?;
-        Some(result.map(|browser| self.current = Some(browser)))
+        Some(match result {
+            Ok(browser) => {
+                self.current = Some(browser);
+                self.stale = false;
+                Ok(())
+            }
+            Err(error) => {
+                self.stale |= self.refreshing;
+                Err(error)
+            }
+        })
     }
 }
 
@@ -300,7 +343,7 @@ mod tests {
                 let (path, hidden) = match job {
                     Scan::Open(path) => (path, true),
                     Scan::List(path, hidden) => (path, hidden),
-                    Scan::Enter(..) | Scan::Revisit(..) | Scan::Reveal(..) => {
+                    Scan::Enter(..) | Scan::Recover(..) | Scan::Reveal(..) => {
                         panic!("unexpected directory selection")
                     }
                 };
@@ -326,6 +369,73 @@ mod tests {
         let current = browser.current().unwrap();
         assert_eq!(current.path(), std::path::Path::new("/root"));
         assert!(current.hidden);
+        Ok(())
+    }
+
+    #[test]
+    fn disconnected_tree_can_reload_or_recover_to_nearest_parent() -> io::Result<()> {
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("ferrum-remount-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let volume = root.join("volume");
+        let offline = root.join("offline");
+        let leaf = volume.join("projects/deep");
+        fs::create_dir_all(&leaf)?;
+        fs::write(leaf.join(".marker"), "keep")?;
+        let (wake, notified) = mpsc::channel();
+        let mut browser =
+            BackgroundBrowser::open_with_notify(leaf.clone(), move || wake.send(()).unwrap())?;
+        let wait = |b: &mut BackgroundBrowser| {
+            notified.recv_timeout(TIMEOUT).unwrap();
+            b.poll().unwrap()
+        };
+        wait(&mut browser)?;
+        browser.request("h")?;
+        wait(&mut browser)?;
+        fs::rename(&volume, &offline)?;
+        browser.request("r")?;
+        assert_eq!(
+            wait(&mut browser).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(browser.stale());
+        assert_eq!(browser.current().unwrap().entries()[0].name, ".marker");
+        fs::rename(&offline, &volume)?;
+        browser.request("r")?;
+        wait(&mut browser)?;
+        assert!(!browser.stale());
+        assert_eq!(browser.current().unwrap().path(), leaf);
+        fs::rename(&volume, &offline)?;
+        std::os::unix::fs::symlink(&offline, &volume)?;
+        browser.request("r")?;
+        assert_eq!(
+            wait(&mut browser).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(browser.stale());
+        browser.recover_parent();
+        wait(&mut browser)?;
+        assert!(!browser.stale());
+        assert_eq!(browser.current().unwrap().path(), root);
+        assert!(browser.current().unwrap().hidden());
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn startup_on_missing_volume_can_recover() -> io::Result<()> {
+        let root = std::env::temp_dir().canonicalize()?;
+        let leaf = root.join(format!("missing-volume-{}/sub/leaf", std::process::id()));
+        let (wake, notified) = mpsc::channel();
+        let mut browser =
+            BackgroundBrowser::open_with_notify(leaf, move || wake.send(()).unwrap())?;
+        notified.recv_timeout(TIMEOUT).unwrap();
+        assert!(browser.poll().unwrap().is_err());
+        browser.recover_parent();
+        notified.recv_timeout(TIMEOUT).unwrap();
+        browser.poll().unwrap()?;
+        assert_eq!(browser.current().unwrap().path(), root);
+        assert!(!browser.stale());
         Ok(())
     }
 
