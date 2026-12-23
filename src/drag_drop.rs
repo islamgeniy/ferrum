@@ -139,7 +139,12 @@ impl Explorer {
         let element = element.on_drag(source, |item, _, _, cx| {
             cx.new(|_| DragLabel(format!("Copy  {}", display(item.path.file_name().unwrap()))))
         });
-        if entry.kind.is_dir() {
+        if entry.package {
+            // Consume a package-row drop so it cannot fall through to the pane.
+            element
+                .on_drop(cx.listener(|this, _: &Source, _, cx| this.reject_package_drop(cx)))
+                .on_drop(cx.listener(|this, _: &ExternalPaths, _, cx| this.reject_package_drop(cx)))
+        } else if entry.kind.is_dir() {
             target(
                 element,
                 Destination {
@@ -151,6 +156,11 @@ impl Explorer {
         } else {
             element
         }
+    }
+
+    fn reject_package_drop(&mut self, cx: &mut Context<Self>) {
+        self.error = Some("Show package contents first to copy into a package.".into());
+        cx.notify();
     }
 
     fn receive_drop(

@@ -3,6 +3,7 @@ pub mod operations;
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::{ffi::OsString, fs, io, path::PathBuf};
 
+pub mod packages;
 mod scan;
 pub use scan::BackgroundBrowser;
 use scan::Scan;
@@ -12,6 +13,7 @@ pub struct Entry {
     pub name: OsString,
     pub kind: fs::FileType,
     pub inode: u64,
+    pub package: bool,
 }
 
 pub struct Browser {
@@ -35,9 +37,11 @@ impl Browser {
             let item = item?;
             let name = item.file_name();
             if hidden || !name.as_encoded_bytes().starts_with(b".") {
+                let kind = item.file_type()?;
                 entries.push(Entry {
+                    package: kind.is_dir() && packages::is_package(&item.path()),
                     name,
-                    kind: item.file_type()?,
+                    kind,
                     inode: item.ino(),
                 });
             }

@@ -208,6 +208,7 @@ impl Explorer {
         let active = selected && focused;
         let muted = if active { 0xe3e7ff } else { MUTED };
         let kind = match hit.kind {
+            FileType::Directory if hit.package => "Package",
             FileType::Directory => "Folder",
             FileType::Symlink => "Link",
             _ => "File",

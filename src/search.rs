@@ -21,6 +21,7 @@ pub(super) const INTERVAL: Duration = Duration::from_millis(1500);
 pub(super) struct Hit {
     pub path: PathBuf, // relative to the opted-in folder
     pub kind: FileType,
+    pub package: bool,
     pub inode: u64,
 }
 
@@ -34,6 +35,7 @@ pub(super) struct Results {
 struct Item {
     name: OsString,
     folded: String,
+    package: bool,
     kind: FileType,
     inode: u64,
 }
@@ -60,7 +62,13 @@ struct Index {
 }
 
 impl Index {
-    fn read(&self, file: File, stamp: Stamp, closed: &impl Fn() -> bool) -> io::Result<Listing> {
+    fn read(
+        &self,
+        parent: &Path,
+        file: File,
+        stamp: Stamp,
+        closed: &impl Fn() -> bool,
+    ) -> io::Result<Listing> {
         let mut items = Vec::new();
         let mut children = Vec::new();
         for entry in Dir::read_from(&file)? {
@@ -80,10 +88,13 @@ impl Index {
                 kind => kind,
             };
             let name = OsStr::from_bytes(bytes).to_owned();
-            if kind == FileType::Directory {
+            let package =
+                kind == FileType::Directory && ferrum::packages::is_package(&parent.join(&name));
+            if kind == FileType::Directory && !package {
                 children.push(name.clone());
             }
             items.push(Item {
+                package,
                 folded: name.to_string_lossy().to_lowercase(),
                 name,
                 kind,
@@ -126,7 +137,7 @@ impl Index {
         {
             return Ok((old, false));
         }
-        self.read(file, stamp, closed)
+        self.read(&self.root.join(relative), file, stamp, closed)
             .map(|listing| (listing, true))
     }
 
@@ -172,6 +183,7 @@ impl Index {
                     out.hits.push(Hit {
                         path: parent.join(&item.name),
                         kind: item.kind,
+                        package: item.package,
                         inode: item.inode,
                     });
                 }
@@ -278,6 +290,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn search_stops_at_package_boundaries_until_explicitly_opened() -> io::Result<()> {
+        let root = Fixture::new("package")?;
+        fs::create_dir_all(root.0.join("Editor.app/Contents"))?;
+        fs::write(root.0.join("Editor.app/Contents/private.txt"), "")?;
+        let mut index = root.index(true)?;
+        index.refresh(&|| false)?;
+        assert!(index.find("editor").hits[0].package);
+        assert!(index.find("private").hits.is_empty());
+        let package = Fixture(root.0.join("Editor.app"));
+        let mut inside = package.index(false)?;
+        inside.refresh(&|| false)?;
+        assert_eq!(inside.find("private").hits.len(), 1);
+        Ok(())
     }
 
     #[test]

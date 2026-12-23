@@ -97,6 +97,7 @@ enum Action {
     Parent,
     Jump(PathBuf),
     Enter,
+    Contents,
     Hidden,
     Refresh,
 }
@@ -191,6 +192,13 @@ impl Explorer {
         cx.notify();
     }
 
+    fn package_selected(&self) -> bool {
+        self.browser
+            .current()
+            .and_then(|b| b.entries().get(self.selected))
+            .is_some_and(|e| e.package)
+    }
+
     fn navigate(&mut self, action: Action) -> io::Result<()> {
         let Some(current) = self.browser.current() else {
             if self.loading {
@@ -221,7 +229,15 @@ impl Explorer {
             Action::Hidden => self.browser.request("h"),
             Action::Refresh => self.browser.request("r"),
             Action::Parent => self.browser.request(".."),
-            Action::Enter => {
+            Action::Enter | Action::Contents => {
+                let package = self.package_selected();
+                if package != matches!(action, Action::Contents) {
+                    return Err(io::Error::other(if package {
+                        "Package selected. Use ⇧⌘O to show its contents."
+                    } else {
+                        "Select a package first."
+                    }));
+                }
                 if !current
                     .entries()
                     .get(self.selected)
@@ -314,6 +330,7 @@ impl Explorer {
             (true, "up") | (false, "backspace" | "left") => Action::Parent,
             (true, ".") => Action::Hidden,
             (true, "r") => Action::Refresh,
+            (true, "o") if key.modifiers.shift => Action::Contents,
             (false, "enter" | "right") => Action::Enter,
             (false, "up" | "down") => {
                 let Some(last) = self
@@ -355,7 +372,9 @@ impl Explorer {
     ) -> impl IntoElement {
         let selected = self.selected == index;
         let folder = entry.kind.is_dir();
-        let kind = if folder {
+        let kind = if entry.package {
+            "Package"
+        } else if folder {
             "Folder"
         } else if entry.kind.is_symlink() {
             "Link"
@@ -440,7 +459,11 @@ impl Explorer {
             )
             .child(
                 div()
-                    .w(px(if self.split { 48. } else { 80. }))
+                    .w(px(if self.split && !entry.package {
+                        48.
+                    } else {
+                        80.
+                    }))
                     .text_size(px(13.))
                     .when(!selected, |d| d.text_color(rgb(MUTED)))
                     .child(kind),
@@ -655,6 +678,19 @@ impl Render for Explorer {
                                     b.bg(rgb(INDIGO)).text_color(rgb(PAPER))
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
+                        )
+                    })
+                    .when(self.package_selected(), |d| {
+                        d.child(
+                            button(
+                                "contents",
+                                if compact {
+                                    "Contents"
+                                } else {
+                                    "Show contents  ⇧⌘O"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::Contents, cx))),
                         )
                     })
                     .when(self.can_preview(), |d| {
