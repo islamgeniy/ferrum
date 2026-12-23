@@ -19,6 +19,8 @@ mod file_actions;
 use file_actions::Edit;
 #[path = "../history.rs"]
 mod history;
+#[path = "../preview.rs"]
+mod preview;
 #[path = "../search.rs"]
 mod search;
 #[path = "../search_view.rs"]
@@ -35,6 +37,7 @@ const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
 struct Explorer {
+    preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
     history: History,
     split: bool,
@@ -89,6 +92,8 @@ enum Action {
 
 impl Explorer {
     fn new(initial: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| this.clear_preview(None, cx))
+            .detach();
         let focus = cx.focus_handle();
         focus.focus(window);
         let (wake, events) = async_channel::bounded(1);
@@ -102,6 +107,7 @@ impl Explorer {
         })
         .detach();
         Self {
+            preview: None,
             search: None,
             history: History::default(),
             split: false,
@@ -235,6 +241,14 @@ impl Explorer {
             return;
         }
         let key = &event.keystroke;
+        if self.preview.is_some() {
+            if matches!(key.key.as_str(), "escape" | "space" | "enter") {
+                self.close_preview(window, cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.search.is_some() {
             self.search_key(key, cx);
             window.prevent_default();
@@ -243,6 +257,12 @@ impl Explorer {
         }
         if key.modifiers.platform && key.key == "f" {
             self.start_search(cx);
+            return;
+        }
+        if !key.modifiers.platform
+            && (key.key == "space" || (key.key == "enter" && self.can_preview()))
+        {
+            self.open_preview(cx);
             return;
         }
         if let Some(edit) = Edit::shortcut(key) {
@@ -332,7 +352,11 @@ impl Explorer {
                 }
                 this.selected = index;
                 if event.click_count() == 2 {
-                    this.act(Action::Enter, cx);
+                    if this.can_preview() {
+                        this.open_preview(cx);
+                    } else {
+                        this.act(Action::Enter, cx);
+                    }
                 }
                 cx.notify();
             }))
@@ -373,6 +397,9 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(preview) = &self.preview {
+            return preview.render(self, cx).into_any_element();
+        }
         if let Some(search) = &self.search {
             return self.search_view(search, window, cx).into_any_element();
         }
@@ -544,7 +571,13 @@ impl Render for Explorer {
                     .h(px(34.))
                     .px_4()
                     .text_size(px(13.))
-                    .child(status)
+                    .child(div().min_w_0().truncate().child(status))
+                    .when(self.can_preview(), |d| {
+                        d.child(
+                            button("preview", "Preview  Space")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_preview(cx))),
+                        )
+                    })
                     .when(browser.is_some(), |d| {
                         d.child(if compact {
                             "↩ Open   ⌘↑ Up"
