@@ -21,8 +21,12 @@ pub(super) struct Position {
 }
 
 impl Position {
-    pub(super) fn selection_on(&self, path: &Path) -> Option<&OsStr> {
+    fn selection_on(&self, path: &Path) -> Option<&OsStr> {
         super::selection_name(&self.path, path, self.selected.as_deref())
+    }
+
+    fn nearest_row(&self, current: &Browser) -> usize {
+        self.index.min(current.entries().len().saturating_sub(1))
     }
 
     fn restore(self, current: &Browser, scroll: &UniformListScrollHandle) -> usize {
@@ -33,18 +37,39 @@ impl Position {
         let entries = current.entries();
         if let Some(index) = self
             .selected
-            .and_then(|name| entries.iter().position(|e| e.name == name))
+            .as_ref()
+            .and_then(|name| entries.iter().position(|e| e.name == *name))
         {
             return index;
         }
         // The selected entry disappeared. Select its nearest surviving neighbor
         // and make sure the replacement is visible before the next file action.
-        let index = self.index.min(entries.len().saturating_sub(1));
+        let index = self.nearest_row(current);
         if !entries.is_empty() {
             scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
         }
         index
     }
+}
+
+/// Choose the row for a listing that is not a Back or Forward visit.
+/// If the selected item left this folder, stay at its row. Jumping to the top
+/// would aim a repeated file action at an unrelated item.
+pub(super) fn landing_row(
+    previous: Option<&Position>,
+    reveal: Option<&Path>,
+    current: &Browser,
+) -> usize {
+    reveal
+        .filter(|path| path.parent() == Some(current.path()))
+        .and_then(Path::file_name)
+        .or_else(|| previous?.selection_on(current.path()))
+        .and_then(|name| current.entries().iter().position(|e| e.name == name))
+        .unwrap_or_else(|| {
+            previous
+                .filter(|p| p.path == current.path())
+                .map_or(0, |p| p.nearest_row(current))
+        })
 }
 
 #[derive(Default)]
@@ -170,6 +195,40 @@ mod tests {
         let empty = Browser::open(root.0.clone())?;
         assert_eq!(saved(3).restore(&empty, &scroll), 0);
         assert!(scroll.0.borrow().deferred_scroll_to_item.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_stays_at_the_row_of_a_trashed_or_moved_item() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("ferrum-landing-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let root = Fixture(path);
+        fs::create_dir(root.0.join("folder"))?;
+        for name in ["a", "b", "c"] {
+            fs::write(root.0.join(name), "")?;
+        }
+        let scroll = UniformListScrollHandle::new();
+        let before = Browser::open(root.0.clone())?;
+        let at = |index| History::capture(Some(&before), index, &scroll);
+        let elsewhere = root.0.join("folder/b");
+        fs::rename(root.0.join("b"), &elsewhere)?;
+        let after = Browser::open(root.0.clone())?;
+        // Rows were folder, a, b, c. The next item takes the place of b.
+        assert_eq!(landing_row(at(2).as_ref(), None, &after), 2);
+        assert_eq!(landing_row(at(2).as_ref(), Some(&elsewhere), &after), 2);
+        assert_eq!(after.entries()[2].name, "c");
+        // Surviving selections and newly created names still win.
+        assert_eq!(landing_row(at(3).as_ref(), None, &after), 2);
+        let created = after.path().join("a");
+        assert_eq!(landing_row(at(3).as_ref(), Some(&created), &after), 1);
+
+        fs::remove_file(root.0.join("c"))?;
+        let shorter = Browser::open(root.0.clone())?;
+        assert_eq!(landing_row(at(3).as_ref(), None, &shorter), 1);
+        // A row number means nothing in a different folder.
+        let child = Browser::open(root.0.join("folder"))?;
+        assert_eq!(landing_row(at(3).as_ref(), None, &child), 0);
+        assert_eq!(landing_row(None, None, &child), 0);
         Ok(())
     }
 

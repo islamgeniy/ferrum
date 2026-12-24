@@ -169,18 +169,11 @@ impl Explorer {
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
                 self.git = None;
                 self.search = None;
-                let wanted = reveal
-                    .as_ref()
-                    .filter(|p| p.parent() == Some(current.path()))
-                    .and_then(|p| p.file_name())
-                    .or_else(|| position.as_ref()?.selection_on(current.path()))
-                    .map(OsStr::to_owned);
+                let row = history::landing_row(position.as_ref(), reveal.as_deref(), current);
                 if let Some(index) = self.history.success(position, current, &self.scroll) {
                     self.selected = index;
                 } else {
-                    self.selected = wanted
-                        .and_then(|name| current.entries().iter().position(|e| e.name == name))
-                        .unwrap_or(0);
+                    self.selected = row;
                     if !current.entries().is_empty() {
                         self.scroll
                             .scroll_to_item(self.selected, ScrollStrategy::Center);
