@@ -2,6 +2,8 @@
 
 Ferrum is a keyboard-first file manager for macOS written in Rust. It runs alongside Finder. The first goal is to browse a large project directory, enter a folder and return without losing your place.
 
+See [compatibility, recovery and distribution](docs/DISTRIBUTION.md) for tested Macs, troubleshooting and release checks.
+
 ## Prototype
 
 The terminal browser is read-only. The graphical browser can change files. No indexing, file modification or system integration is required to try the core.
