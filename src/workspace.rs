@@ -278,8 +278,16 @@ impl Render for Workspace {
                     this.key(&item.event(), window, cx)
                 }
             }))
-            .on_action(cx.listener(|_, _: &menu::Minimize, window, _| window.minimize_window()))
-            .on_action(cx.listener(|_, _: &menu::Zoom, window, _| window.zoom_window()));
+            .on_action(cx.listener(|_, _: &menu::Minimize, window, _| {
+                if window.is_window_active() {
+                    window.minimize_window()
+                }
+            }))
+            .on_action(cx.listener(|_, _: &menu::Zoom, window, _| {
+                if window.is_window_active() {
+                    window.zoom_window()
+                }
+            }));
         for side in 0..self.panes.len() {
             if self.split || self.active == side {
                 if side == 1 && self.split {
