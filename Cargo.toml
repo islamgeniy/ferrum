@@ -24,4 +24,4 @@ objc2-foundation = "0.3"
 objc2 = "0.6"
 libc = "0.2"
 rustix = { version = "1", features = ["fs"], optional = true }
-objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication"] }
+objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSMenu", "NSMenuItem"] }

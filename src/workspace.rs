@@ -68,6 +68,12 @@ impl Workspace {
             .any(|t| t.read(cx).busy)
     }
 
+    pub(super) fn quit(&self, window: &mut Window, cx: &App) {
+        if !self.busy(cx) {
+            window.remove_window();
+        }
+    }
+
     fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
         for pane in &self.panes {
@@ -136,9 +142,7 @@ impl Workspace {
             (true, false, "t") => self.new_tab(side, window, cx),
             (true, false, "w") => self.close(side, window, cx),
             (true, false, "q") => {
-                if !self.busy(cx) {
-                    window.remove_window();
-                }
+                self.quit(window, cx);
             }
             (true, false, "\\") => self.toggle(window, cx),
             (false, true, "tab") => {
@@ -268,7 +272,14 @@ impl Render for Workspace {
             .bg(rgb(0xc6ccdb))
             .text_color(rgb(INK))
             .text_size(px(13.))
-            .capture_key_down(cx.listener(Self::key));
+            .capture_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, item: &menu::WindowKey, window, cx| {
+                if window.is_window_active() {
+                    this.key(&item.event(), window, cx)
+                }
+            }))
+            .on_action(cx.listener(|_, _: &menu::Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &menu::Zoom, window, _| window.zoom_window()));
         for side in 0..self.panes.len() {
             if self.split || self.active == side {
                 if side == 1 && self.split {

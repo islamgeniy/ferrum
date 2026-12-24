@@ -23,6 +23,10 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../menu.rs"]
+mod menu;
+#[path = "../open_app.rs"]
+mod open_app;
 #[path = "../palette.rs"]
 mod palette;
 #[path = "../preview.rs"]
@@ -169,18 +173,11 @@ impl Explorer {
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
                 self.git = None;
                 self.search = None;
-                let wanted = reveal
-                    .as_ref()
-                    .filter(|p| p.parent() == Some(current.path()))
-                    .and_then(|p| p.file_name())
-                    .or_else(|| position.as_ref()?.selection_on(current.path()))
-                    .map(OsStr::to_owned);
+                let row = history::landing_row(position.as_ref(), reveal.as_deref(), current);
                 if let Some(index) = self.history.success(position, current, &self.scroll) {
                     self.selected = index;
                 } else {
-                    self.selected = wanted
-                        .and_then(|name| current.entries().iter().position(|e| e.name == name))
-                        .unwrap_or(0);
+                    self.selected = row;
                     if !current.entries().is_empty() {
                         self.scroll
                             .scroll_to_item(self.selected, ScrollStrategy::Center);
@@ -287,6 +284,13 @@ impl Explorer {
         cx.notify();
     }
 
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.key(event, window, cx);
+        if menu::owns(&event.keystroke) {
+            cx.stop_propagation();
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -319,6 +323,12 @@ impl Explorer {
         }
         if key.modifiers.platform && key.key == "y" {
             self.quick_look(cx);
+            return;
+        }
+        if key.modifiers.platform && !key.modifiers.shift && key.key == "o" {
+            if !event.is_held {
+                self.open_selected(cx);
+            }
             return;
         }
         if key.modifiers.platform && key.key == "g" {
@@ -427,11 +437,7 @@ impl Explorer {
                 }
                 this.selected = index;
                 if event.click_count() == 2 {
-                    if this.can_preview() {
-                        this.open_preview(cx);
-                    } else {
-                        this.act(Action::Enter, cx);
-                    }
+                    this.open_selected(cx);
                 }
                 cx.notify();
             }))
@@ -605,7 +611,15 @@ impl Render for Explorer {
             .id(("explorer", cx.entity_id()))
             .map(|d| self.pane_drop(d, cx))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(cx.listener(Self::key_down))
+            .when(!self.busy, |d| {
+                d.on_action(cx.listener(|this, item: &menu::FolderKey, window, cx| {
+                    // Dialogs and the About panel take keys from this window.
+                    if window.is_window_active() {
+                        this.key(&item.event(), window, cx)
+                    }
+                }))
+            })
             .bg(rgb(PAPER))
             .text_color(rgb(INK))
             .text_size(px(15.))
@@ -737,6 +751,12 @@ impl Render for Explorer {
                             .on_click(cx.listener(|this, _, _, cx| this.act(Action::Contents, cx))),
                         )
                     })
+                    .when(self.can_open(), |d| {
+                        d.child(
+                            button("open", if compact { "Open" } else { "Open  ⌘O" })
+                                .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
+                        )
+                    })
                     .when(self.can_preview(), |d| {
                         d.child(
                             button("preview", "Preview  Space")
@@ -744,7 +764,10 @@ impl Render for Explorer {
                         )
                     })
                     .when(browser.is_some(), |d| {
-                        d.when(!compact, |d| d.child("↩ Open     ⌘↑ Parent")).child(
+                        d.when(!compact && !self.can_open(), |d| {
+                            d.child("↩ Open     ⌘↑ Parent")
+                        })
+                        .child(
                             button("show-commands", if compact { "⌘K" } else { "Commands  ⌘K" })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
                         )
@@ -768,14 +791,29 @@ fn button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(text)
 }
 
+/// Finder starts apps in `/`. Prefer the home folder unless a path was given.
+fn start_folder(
+    argument: Option<PathBuf>,
+    current: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    argument.unwrap_or_else(|| match current {
+        Some(folder) if folder != Path::new("/") => folder,
+        _ => home.unwrap_or_else(|| PathBuf::from("/")),
+    })
+}
+
 fn main() {
     #[cfg(feature = "benchmark")]
     benchmark::start();
-    let initial = std::env::args_os()
-        .nth(1)
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let initial = start_folder(
+        std::env::args_os().nth(1).map(PathBuf::from),
+        std::env::current_dir().ok(),
+        std::env::home_dir(),
+    );
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| cx.quit()).detach();
+        menu::install(cx);
         let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
         cx.open_window(
             WindowOptions {
@@ -795,6 +833,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starts_at_home_only_when_launched_without_a_folder() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let start = |argument, current| start_folder(argument, current, path("/Users/me"));
+        assert_eq!(start(None, path("/")), Path::new("/Users/me"));
+        assert_eq!(start(None, None), Path::new("/Users/me"));
+        assert_eq!(start(None, path("/tmp")), Path::new("/tmp"));
+        assert_eq!(start(path("/"), path("/")), Path::new("/"));
+        assert_eq!(start(path("."), path("/")), Path::new("."));
+        assert_eq!(start_folder(None, path("/"), None), Path::new("/"));
+    }
     #[test]
     fn restores_native_child_on_ascent_and_preserves_selection_on_refresh() {
         let old = Path::new("/root/ папка /inner");

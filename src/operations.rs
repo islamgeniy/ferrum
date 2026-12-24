@@ -100,7 +100,7 @@ impl Operation {
                 }
             }
             Self::Rename(from, to) | Self::Move(from, to) | Self::Copy(from, to) => {
-                let (source, target) = transfer(from, to)?;
+                let (source, target) = transfer(from, to, matches!(self, Self::Rename(..)))?;
                 if matches!(self, Self::Rename(..)) && source.parent() != target.parent() {
                     return Err(invalid("Rename must stay in the same folder"));
                 }
@@ -162,11 +162,18 @@ fn item(path: &Path) -> io::Result<PathBuf> {
     Ok(path.parent().unwrap().canonicalize()?.join(name))
 }
 
-fn transfer(from: &Path, to: &Path) -> io::Result<(PathBuf, PathBuf)> {
+fn transfer(from: &Path, to: &Path, rename: bool) -> io::Result<(PathBuf, PathBuf)> {
     let from = item(from)?;
     let to = item(to)?;
     let source = fs::symlink_metadata(&from)?;
     match fs::symlink_metadata(&to) {
+        // On a case-insensitive volume, a new spelling of the same name finds
+        // the source itself. A separate hard link looks identical here, but
+        // RENAME_EXCL still refuses to replace it.
+        Ok(found)
+            if rename
+                && from != to
+                && (found.dev(), found.ino()) == (source.dev(), source.ino()) => {}
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -308,6 +315,58 @@ mod tests {
         assert_eq!(fs::read(&occupied)?, b"keep");
         assert_eq!(fs::read_link(&broken)?, Path::new("missing"));
         assert!(!root.0.join("missing").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn rename_can_change_only_the_spelling_of_a_name() -> io::Result<()> {
+        let root = Fixture::new("spelling")?;
+        let root = root.0.canonicalize()?;
+        let names = || -> io::Result<Vec<_>> {
+            let mut names = fs::read_dir(&root)?
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            names.sort();
+            Ok(names)
+        };
+        fs::write(root.join("Readme.md"), "text")?;
+        fs::create_dir(root.join("Docs"))?;
+        symlink("missing", root.join("Link"))?;
+        for (from, to) in [
+            ("Readme.md", "README.md"),
+            ("Docs", "docs"),
+            ("Link", "link"),
+        ] {
+            let (from, to) = (root.join(from), root.join(to));
+            let inode = fs::symlink_metadata(&from)?.ino();
+            Rename(from.clone(), to.clone()).run_checked(parent_id(&from)?, Some(inode))?;
+            assert_eq!(fs::symlink_metadata(&to)?.ino(), inode);
+        }
+        assert_eq!(names()?, ["README.md", "docs", "link"]);
+        assert_eq!(fs::read(root.join("README.md"))?, b"text");
+
+        // A hard link shares the inode but is a separate item, as is any other
+        // file whose name differs only by case. Neither may be replaced.
+        fs::hard_link(root.join("README.md"), root.join("twin"))?;
+        fs::write(root.join("Other"), "keep")?;
+        let before = names()?;
+        for to in ["twin", "TWIN", "other", "README.md"] {
+            let error = Rename(root.join("README.md"), root.join(to))
+                .run()
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{to}");
+        }
+        for operation in [
+            Copy(root.join("README.md"), root.join("readme.md")),
+            NewFile(root.join("readme.md")),
+        ] {
+            assert_eq!(
+                operation.run().unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        assert_eq!(names()?, before);
+        assert_eq!(fs::read(root.join("Other"))?, b"keep");
         Ok(())
     }
 

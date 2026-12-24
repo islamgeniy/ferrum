@@ -6,7 +6,8 @@ use std::{
     thread,
 };
 
-fn command(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<Command> {
+/// Confirm that the path still names the listed file or folder, not a link.
+pub(super) fn check(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = parent.metadata()?;
     let item = fs::symlink_metadata(path)?;
@@ -19,6 +20,11 @@ fn command(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<Command
             "Selection changed or unsupported. Reload the folder.",
         ));
     }
+    Ok(())
+}
+
+fn command(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<Command> {
+    check(path, parent_id, inode)?;
     let mut cmd = Command::new("/usr/bin/qlmanage");
     cmd.arg("-p")
         .arg(path)
