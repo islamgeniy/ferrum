@@ -207,7 +207,7 @@ impl Palette {
             .size_full()
             .id(("palette", cx.entity_id()))
             .track_focus(&view.focus)
-            .on_key_down(cx.listener(Explorer::key))
+            .on_key_down(cx.listener(Explorer::key_down))
             .flex()
             .flex_col()
             .bg(rgb(PAPER))

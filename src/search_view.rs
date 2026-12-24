@@ -342,7 +342,7 @@ impl Explorer {
             .flex_col()
             .id(("search-view", cx.entity_id()))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(cx.listener(Self::key_down))
             .bg(rgb(PAPER))
             .text_color(rgb(INK))
             .text_size(px(15.))

@@ -225,7 +225,7 @@ impl Preview {
             .flex_col()
             .id(("preview", cx.entity_id()))
             .track_focus(&view.focus)
-            .on_key_down(cx.listener(Explorer::key))
+            .on_key_down(cx.listener(Explorer::key_down))
             .bg(rgb(PAPER))
             .text_color(rgb(INK))
             .child(

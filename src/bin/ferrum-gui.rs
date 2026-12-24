@@ -23,6 +23,8 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../menu.rs"]
+mod menu;
 #[path = "../open_app.rs"]
 mod open_app;
 #[path = "../palette.rs"]
@@ -280,6 +282,13 @@ impl Explorer {
             Err(error) => self.error = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.key(event, window, cx);
+        if menu::owns(&event.keystroke) {
+            cx.stop_propagation();
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -602,7 +611,15 @@ impl Render for Explorer {
             .id(("explorer", cx.entity_id()))
             .map(|d| self.pane_drop(d, cx))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
+            .on_key_down(cx.listener(Self::key_down))
+            .when(!self.busy, |d| {
+                d.on_action(cx.listener(|this, item: &menu::FolderKey, window, cx| {
+                    // Dialogs and the About panel take keys from this window.
+                    if window.is_window_active() {
+                        this.key(&item.event(), window, cx)
+                    }
+                }))
+            })
             .bg(rgb(PAPER))
             .text_color(rgb(INK))
             .text_size(px(15.))
@@ -774,14 +791,29 @@ fn button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
         .child(text)
 }
 
+/// Finder starts apps in `/`. Prefer the home folder unless a path was given.
+fn start_folder(
+    argument: Option<PathBuf>,
+    current: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    argument.unwrap_or_else(|| match current {
+        Some(folder) if folder != Path::new("/") => folder,
+        _ => home.unwrap_or_else(|| PathBuf::from("/")),
+    })
+}
+
 fn main() {
     #[cfg(feature = "benchmark")]
     benchmark::start();
-    let initial = std::env::args_os()
-        .nth(1)
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let initial = start_folder(
+        std::env::args_os().nth(1).map(PathBuf::from),
+        std::env::current_dir().ok(),
+        std::env::home_dir(),
+    );
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| cx.quit()).detach();
+        menu::install(cx);
         let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
         cx.open_window(
             WindowOptions {
@@ -801,6 +833,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starts_at_home_only_when_launched_without_a_folder() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let start = |argument, current| start_folder(argument, current, path("/Users/me"));
+        assert_eq!(start(None, path("/")), Path::new("/Users/me"));
+        assert_eq!(start(None, None), Path::new("/Users/me"));
+        assert_eq!(start(None, path("/tmp")), Path::new("/tmp"));
+        assert_eq!(start(path("/"), path("/")), Path::new("/"));
+        assert_eq!(start(path("."), path("/")), Path::new("."));
+        assert_eq!(start_folder(None, path("/"), None), Path::new("/"));
+    }
     #[test]
     fn restores_native_child_on_ascent_and_preserves_selection_on_refresh() {
         let old = Path::new("/root/ папка /inner");
