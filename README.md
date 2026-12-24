@@ -16,11 +16,11 @@ Enter a directory number to open it, `..` to go up, `h` to toggle dotfiles, `r` 
 
 ## Graphical browser on macOS
 
-Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust and the macOS Command Line Tools. The first build downloads GPUI and compiles its dependencies. Without a path, Ferrum opens the current folder, or your home folder when started from Finder. The terminal build remains the default.
+Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust and the macOS Command Line Tools. The first build downloads GPUI and compiles its dependencies. Without a path, Ferrum opens the current folder. If that is `/`, as when started from Finder, it opens your home folder. The terminal build remains the default.
 
 Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists these commands with their shortcuts. File, view and navigation commands are dimmed during search, previews and file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
+The menu bar lists these commands with their shortcuts. Commands for the current folder are dimmed in search, previews and the command palette, and during file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
 
 ## Tabs and split view
 

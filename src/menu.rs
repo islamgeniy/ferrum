@@ -3,7 +3,7 @@
 use super::workspace::Workspace;
 use gpui::{actions, Action, App, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction};
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSEventType};
 use objc2_foundation::NSString;
 
 /// A tab or window command. Available in every view.
@@ -27,6 +27,7 @@ actions!(
 const MENU_ONLY: Option<&str> = Some("MenuOnly");
 
 const RENAME: &str = "Rename…";
+const TRASH: &str = "Move to Trash";
 
 const WINDOW: [(&str, &str); 3] = [
     ("New Tab", "cmd-t"),
@@ -46,7 +47,7 @@ const CHANGE: [(&str, &str); 4] = [
     (RENAME, "cmd-enter"),
     ("Copy to…", "cmd-d"),
     ("Move to…", "cmd-shift-m"),
-    ("Move to Trash", "cmd-backspace"),
+    (TRASH, "cmd-backspace"),
 ];
 
 const VIEW: [(&str, &str); 4] = [
@@ -101,18 +102,31 @@ pub(super) fn owns(key: &Keystroke) -> bool {
             .any(|own| own.key == key.key && own.modifiers == key.modifiers)
 }
 
-/// GPUI has no menu symbol for Return, so give AppKit its character directly.
-fn show_rename_shortcut(mtm: MainThreadMarker) {
-    let find = || {
+/// GPUI has no menu symbol for Return and shows Backspace as Forward Delete.
+/// Give AppKit the right characters directly.
+fn correct_shortcuts(mtm: MainThreadMarker) {
+    let file = || {
         NSApplication::sharedApplication(mtm)
             .mainMenu()?
             .itemWithTitle(&NSString::from_str("File"))?
-            .submenu()?
-            .itemWithTitle(&NSString::from_str(RENAME))
+            .submenu()
     };
-    if let Some(item) = find() {
-        item.setKeyEquivalent(&NSString::from_str("\r"));
+    let Some(file) = file() else {
+        return;
+    };
+    for (name, key) in [(RENAME, "\r"), (TRASH, "\u{8}")] {
+        if let Some(item) = file.itemWithTitle(&NSString::from_str(name)) {
+            item.setKeyEquivalent(&NSString::from_str(key));
+        }
     }
+}
+
+/// Whether the current key press is an automatic repeat. GPUI loses this for ⌘
+/// keys, which macOS first offers to the text input system.
+pub(super) fn repeating() -> bool {
+    MainThreadMarker::new()
+        .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
 }
 
 pub(super) fn install(cx: &mut App) {
@@ -220,7 +234,7 @@ pub(super) fn install(cx: &mut App) {
         ),
     ]);
     if let Some(mtm) = MainThreadMarker::new() {
-        show_rename_shortcut(mtm);
+        correct_shortcuts(mtm);
     }
 }
 

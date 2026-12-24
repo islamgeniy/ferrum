@@ -296,6 +296,9 @@ impl Explorer {
             return;
         }
         let key = &event.keystroke;
+        if key.modifiers.platform && (key.modifiers.control || key.modifiers.alt) {
+            return; // Leave system shortcuts such as ⌃⌘F to the menu bar.
+        }
         if self.preview.is_some() {
             if matches!(key.key.as_str(), "escape" | "space" | "enter") {
                 self.close_preview(window, cx);
@@ -326,7 +329,8 @@ impl Explorer {
             return;
         }
         if key.modifiers.platform && !key.modifiers.shift && key.key == "o" {
-            if !event.is_held {
+            // A held key must not enter a folder and then open what is inside.
+            if !event.is_held && !menu::repeating() {
                 self.open_selected(cx);
             }
             return;
