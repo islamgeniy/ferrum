@@ -18,7 +18,7 @@ Enter a directory number to open it, `..` to go up, `h` to toggle dotfiles, `r` 
 
 Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust and the macOS Command Line Tools. The first build downloads GPUI and compiles its dependencies. The terminal build remains the default.
 
-Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click a folder to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
+Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
 ## Tabs and split view
 
@@ -50,11 +50,17 @@ While a query is active, Ferrum checks directory metadata about every 1.5 second
 
 While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the bottom bar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
 
-For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input. The palette also offers preview for regular files, Git status, search, hidden files and reload.
+For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input. The palette also offers opening and preview for regular files, Git status, search, hidden files and reload.
+
+## Open in the default app
+
+Double-click a file or macOS package, or select it and press ⌘O. **Open in default app** in Commands does the same. Ferrum checks the selected item again, then asks macOS to open it as Finder would. Opening an app or script runs it. On a folder, double-click or ⌘O enters it. Links are not opened. If no app handles that kind of file, set one in Finder with Open With.
+
+Return and Space show the built-in preview for files instead.
 
 ## File previews
 
-Select a regular file and press Space, Return or double-click it. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
+Select a regular file and press Space or Return. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
 
 Press ⌘Y or choose **Quick Look selection** from Commands to open a separate macOS Quick Look window for a file or folder. Ferrum uses the system `qlmanage -p` command and allows one Quick Look session per tab. Close the system window before previewing another item in that tab. Space still uses Ferrum’s built-in preview.
 

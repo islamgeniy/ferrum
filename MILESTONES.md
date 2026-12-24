@@ -42,7 +42,7 @@ Each release builds on the previous one. The first usable graphical build is v0.
 
 ## v0.6 macOS integration check
 
-1. Select a text file or PNG, press ⌘Y and close Quick Look. Check that Space still opens the built-in preview.
+1. Select a text file or PNG, press ⌘Y and close Quick Look. Check that Space still opens the built-in preview. Press ⌘O, then double-click the file. Check that both open it in its default app.
 2. Drop one disposable file from Finder or the other pane onto a folder. Cancel once, then confirm. Verify both copies match and a second drop cannot overwrite the first.
 3. Create a disposable `Demo.app/Contents` with a uniquely named text file. Check the package label and that search from outside skips the file. Press ⇧⌘O to browse inside and search again.
 4. Deny access to a disposable folder. Check that opening it preserves the last listing and a denied copy leaves the source intact. Restore access and retry.

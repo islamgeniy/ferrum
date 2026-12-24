@@ -8,6 +8,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
     Terminal,
+    Open,
     Preview,
     QuickLook,
     Git,
@@ -20,6 +21,7 @@ impl Item {
     fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Terminal => ("Open Terminal here", ""),
+            Self::Open => ("Open in default app", "⌘O"),
             Self::QuickLook => ("Quick Look selection", "⌘Y"),
             Self::Preview => ("Preview selected file", "Space"),
             Self::Git => ("Toggle Git status", "⌘G"),
@@ -30,17 +32,20 @@ impl Item {
     }
 }
 
-fn matches(query: &str, preview: bool) -> Vec<Item> {
+fn matches(query: &str, preview: bool, open: bool) -> Vec<Item> {
     use Item::*;
     let query = query.to_lowercase();
-    [Terminal, Preview, QuickLook, Git, Search, Hidden, Reload]
-        .into_iter()
-        .filter(|&item| preview || item != Preview)
-        .filter(|item| {
-            let label = item.label().0.to_lowercase();
-            query.split_whitespace().all(|word| label.contains(word))
-        })
-        .collect()
+    [
+        Terminal, Open, Preview, QuickLook, Git, Search, Hidden, Reload,
+    ]
+    .into_iter()
+    .filter(|&item| preview || item != Preview)
+    .filter(|&item| open || item != Open)
+    .filter(|item| {
+        let label = item.label().0.to_lowercase();
+        query.split_whitespace().all(|word| label.contains(word))
+    })
+    .collect()
 }
 
 // Give Launch Services a directory URL via an absolute path argument. Never
@@ -122,6 +127,7 @@ impl Explorer {
                 })
                 .detach();
             }
+            Item::Open => self.open_selected(cx),
             Item::QuickLook => self.quick_look(cx),
             Item::Preview => self.open_preview(cx),
             Item::Git => self.toggle_git(cx),
@@ -133,11 +139,11 @@ impl Explorer {
     }
 
     pub(super) fn palette_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
-        let preview = self.can_preview();
+        let (preview, open) = (self.can_preview(), self.can_open());
         let Some(palette) = &mut self.palette else {
             return;
         };
-        let items = matches(&palette.query, preview);
+        let items = matches(&palette.query, preview, open);
         match key.key.as_str() {
             "escape" => return self.toggle_palette(cx),
             "enter" => {
@@ -189,7 +195,7 @@ impl Explorer {
 
 impl Palette {
     pub(super) fn render(&self, view: &Explorer, cx: &mut Context<Explorer>) -> impl IntoElement {
-        let items = matches(&self.query, view.can_preview());
+        let items = matches(&self.query, view.can_preview(), view.can_open());
         let selected = self.selected;
         let name = display(view.path().as_os_str());
         let field = if self.query.is_empty() {
@@ -325,11 +331,13 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
     #[test]
     fn palette_filters_commands_by_context_and_words() {
-        assert_eq!(matches("TeRM", false), [Item::Terminal]);
-        assert_eq!(matches("stat git", false), [Item::Git]);
-        assert!(matches("preview", false).is_empty());
-        assert_eq!(matches("preview", true), [Item::Preview]);
-        assert!(matches("no such action", true).is_empty());
+        assert_eq!(matches("TeRM", false, false), [Item::Terminal]);
+        assert_eq!(matches("stat git", false, false), [Item::Git]);
+        assert!(matches("preview", false, true).is_empty());
+        assert_eq!(matches("preview", true, false), [Item::Preview]);
+        assert!(matches("default app", true, false).is_empty());
+        assert_eq!(matches("default app", false, true), [Item::Open]);
+        assert!(matches("no such action", true, true).is_empty());
     }
     #[test]
     fn terminal_uses_one_literal_directory_argument_and_rejects_stale_paths() -> io::Result<()> {

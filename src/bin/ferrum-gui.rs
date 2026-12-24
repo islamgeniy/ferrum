@@ -23,6 +23,8 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../open_app.rs"]
+mod open_app;
 #[path = "../palette.rs"]
 mod palette;
 #[path = "../preview.rs"]
@@ -314,6 +316,12 @@ impl Explorer {
             self.quick_look(cx);
             return;
         }
+        if key.modifiers.platform && !key.modifiers.shift && key.key == "o" {
+            if !event.is_held {
+                self.open_selected(cx);
+            }
+            return;
+        }
         if key.modifiers.platform && key.key == "g" {
             self.toggle_git(cx);
             return;
@@ -420,11 +428,7 @@ impl Explorer {
                 }
                 this.selected = index;
                 if event.click_count() == 2 {
-                    if this.can_preview() {
-                        this.open_preview(cx);
-                    } else {
-                        this.act(Action::Enter, cx);
-                    }
+                    this.open_selected(cx);
                 }
                 cx.notify();
             }))
@@ -730,6 +734,12 @@ impl Render for Explorer {
                             .on_click(cx.listener(|this, _, _, cx| this.act(Action::Contents, cx))),
                         )
                     })
+                    .when(self.can_open(), |d| {
+                        d.child(
+                            button("open", if compact { "Open" } else { "Open  ⌘O" })
+                                .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
+                        )
+                    })
                     .when(self.can_preview(), |d| {
                         d.child(
                             button("preview", "Preview  Space")
@@ -737,7 +747,10 @@ impl Render for Explorer {
                         )
                     })
                     .when(browser.is_some(), |d| {
-                        d.when(!compact, |d| d.child("↩ Open     ⌘↑ Parent")).child(
+                        d.when(!compact && !self.can_open(), |d| {
+                            d.child("↩ Open     ⌘↑ Parent")
+                        })
+                        .child(
                             button("show-commands", if compact { "⌘K" } else { "Commands  ⌘K" })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
                         )
