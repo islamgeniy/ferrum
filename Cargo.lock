@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum"
-version = "0.6.0-dev"
+version = "0.6.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
