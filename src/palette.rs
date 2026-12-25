@@ -315,20 +315,6 @@ pub(super) fn rows() -> Div {
         .overflow_hidden()
 }
 
-/// The strip above a preview.
-pub(super) fn field_row(look: Look) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_2()
-        .px(px(6.))
-        .h(px(36.))
-        .bg(rgb(look.chrome))
-        .border_b_1()
-        .border_color(rgb(look.separator))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

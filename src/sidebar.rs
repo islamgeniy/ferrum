@@ -168,14 +168,14 @@ impl Workspace {
         let tab = self.panes[self.active].current().clone();
         tab.update(cx, |tab, cx| {
             if spot.offline {
-                tab.uncover(window, cx);
+                tab.close_overlay(cx);
                 tab.error = Some(format!(
                     "{} is not connected. Connect it, then try again.",
                     spot.name
                 ));
                 return cx.notify();
             }
-            tab.visit(go::Visit::Open(spot.path.clone()), false, window, cx);
+            tab.visit(go::Visit::Open(spot.path.clone()), false, cx);
         });
     }
 

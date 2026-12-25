@@ -33,7 +33,7 @@ pub(super) struct Facts {
     pub(super) failure: Option<String>,
     /// What keys do while the sidebar has them.
     pub(super) sidebar: Option<String>,
-    /// More about a search, or about a preview while it covers the list.
+    /// More about a search.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
     /// A listing is on screen.

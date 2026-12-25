@@ -11,6 +11,17 @@ const EACH_PANE: f32 = 340.;
 /// Two panes in a narrower window show both headers and one list.
 const STACKED: f32 = 600.;
 
+/// How wide a preview is beside its list. None puts it below, where the list is
+/// too narrow to share its width.
+fn preview_width(pane: f32, scale: f32) -> Option<f32> {
+    let width = (pane * 0.45).clamp(280. * scale, 420. * scale);
+    (pane >= 600. * scale).then(|| width.round())
+}
+
+pub(super) fn preview(pane: Pixels, look: Look) -> Option<Pixels> {
+    preview_width(pane.into(), look.wide(1.) / px(1.)).map(px)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Arrangement {
     /// The sidebar has a place beside the lists.
@@ -59,6 +70,20 @@ impl Arrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_goes_beside_a_wide_list_and_below_a_narrow_one() {
+        assert_eq!(preview_width(599., 1.), None);
+        assert_eq!(preview_width(600., 1.), Some(280.));
+        assert_eq!(preview_width(708., 1.), Some(319.));
+        assert_eq!(preview_width(1_600., 1.), Some(420.));
+        // Two panes in the usual window are narrow.
+        assert_eq!(
+            preview_width(Arrangement::of(860., 1., true, true).pane, 1.),
+            None
+        );
+        assert_eq!(preview_width(860., 20. / 13.), None);
+    }
 
     #[test]
     fn the_sidebar_docks_only_where_lists_keep_their_room() {

@@ -155,6 +155,8 @@ pub(super) struct State {
     /// The sidebar has the keys, so nobody is looking at the selected item.
     aside: bool,
     sidebar: bool,
+    /// The preview is open.
+    previewing: bool,
     /// The folder that can be pinned, and whether it is already.
     pin: Option<(String, bool)>,
 }
@@ -245,6 +247,10 @@ impl Id {
         if self == Pin {
             return state.pin.is_none().then_some("This path cannot be saved");
         }
+        // It can be closed whatever is selected.
+        if self == Preview && state.previewing {
+            return None;
+        }
         let sorts = self.column().is_some();
         if (self.edits() || sorts) && state.stale {
             return Some("Reload the folder first");
@@ -262,7 +268,6 @@ impl Id {
             (MoveTo | Rename | Trash, _) if state.change_waits.is_some() => state.change_waits,
             (Open, Kind::Link) => Some("Links are not opened"),
             (Open, Kind::Other) => Some("Select a file, package or folder"),
-            (Preview, kind) if kind != Kind::File => Some("Select a file"),
             (QuickLook, _) if state.quick_look => Some("Close the open Quick Look window first"),
             (QuickLook, Kind::Link | Kind::Other) => Some("Select a file or folder"),
             (Contents, kind) if kind != Kind::Package => Some("Select a package"),
@@ -288,7 +293,8 @@ impl Id {
             CopyTo => format!("Choose a folder for a copy of {item}"),
             MoveTo => format!("Choose a folder to move {item} to"),
             Rename => format!("Ask for a new name for {item}"),
-            Preview => format!("Preview {item}"),
+            Preview if state.previewing => "Close the preview".into(),
+            Preview => format!("Preview {item}, and what you select next"),
             QuickLook => format!("Show {item} in Quick Look"),
             Contents => format!("Show what is inside {item}"),
             CopyPath => format!("Put the path of {item} on the clipboard"),
@@ -451,6 +457,7 @@ impl Explorer {
             beside_waits: self.beside_waits,
             aside: self.aside,
             sidebar: state::get(cx).sidebar,
+            previewing: self.preview.is_some(),
             pin: self.pin_target().map(|path| {
                 let pinned = state::get(cx).pinned().contains(&path);
                 (folder_name(&path), pinned)
@@ -493,7 +500,7 @@ impl Explorer {
             Id::CopyTo => self.edit(Edit::Copy, cx),
             Id::MoveTo => self.edit(Edit::Move, cx),
             Id::Rename => self.edit(Edit::Rename, cx),
-            Id::Preview => self.open_preview(cx),
+            Id::Preview => self.toggle_preview(cx),
             Id::QuickLook => self.quick_look(cx),
             Id::Contents => self.act(Action::Contents, cx),
             Id::CopyPath => self.copy_path(cx),
@@ -812,7 +819,14 @@ mod tests {
         let blocked = |id: Id, kind| id.blocked(&ready(kind));
         assert_eq!(blocked(Open, Kind::Link), Some("Links are not opened"));
         assert_eq!(blocked(Open, Kind::Folder), None);
-        assert_eq!(blocked(Preview, Kind::Package), Some("Select a file"));
+        // Every item has facts to show. An open preview can always be closed.
+        assert_eq!(blocked(Preview, Kind::Package), None);
+        let open = State {
+            item: None,
+            previewing: true,
+            ..ready(Kind::File)
+        };
+        assert_eq!(Preview.blocked(&open), None);
         assert_eq!(blocked(Contents, Kind::Folder), Some("Select a package"));
         assert_eq!(blocked(CopyPath, Kind::Link), None);
         let top = State {

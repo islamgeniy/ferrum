@@ -333,7 +333,7 @@ impl Explorer {
         .detach();
     }
 
-    pub(super) fn accept_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn accept_place(&mut self, cx: &mut Context<Self>) {
         if self.choosing().is_some() {
             return self.review_place(cx);
         }
@@ -343,7 +343,7 @@ impl Explorer {
             .and_then(|go| self.go_intent(go, cx).action);
         if let Some(visit) = action {
             self.close_overlay(cx);
-            self.visit(visit, true, window, cx);
+            self.visit(visit, true, cx);
         }
     }
 
@@ -493,14 +493,14 @@ impl Explorer {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let go = this.go.as_mut().filter(|go| same(go, &path));
                     if let Some(go) = go.filter(|_| event.click_count() == 1) {
                         go.selected = Some(i);
                         if event.modifiers().alt {
                             return this.open_place_beside(cx);
                         }
-                        this.accept_place(window, cx);
+                        this.accept_place(cx);
                     }
                 })),
         )

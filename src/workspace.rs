@@ -279,7 +279,7 @@ impl Workspace {
         let stacked = self.arrangement(window, cx).stacked;
         if let Some(side) = sides.into_iter().find(shown) {
             let tab = self.panes[side].current().clone();
-            tab.update(cx, |view, cx| view.show(&item, window, cx));
+            tab.update(cx, |view, cx| view.show(&item, cx));
             // With one list on screen, the result is only in view over there.
             if side != here && stacked {
                 self.focus(side, window, cx);
@@ -290,7 +290,7 @@ impl Workspace {
         if narrow {
             let tab = self.panes[here].current().clone();
             let visit = go::Visit::Show(item);
-            return tab.update(cx, |view, cx| view.visit(visit, false, window, cx));
+            return tab.update(cx, |view, cx| view.visit(visit, false, cx));
         }
         self.open_beside(go::Visit::Show(item), window, cx);
     }
@@ -377,7 +377,7 @@ impl Workspace {
             self.panes.push(Pane::new(tab));
         } else {
             let tab = self.panes[1 - here].current().clone();
-            tab.update(cx, |tab, cx| tab.visit(visit, false, window, cx));
+            tab.update(cx, |tab, cx| tab.visit(visit, false, cx));
         }
         self.split = true;
         self.focus(here, window, cx);

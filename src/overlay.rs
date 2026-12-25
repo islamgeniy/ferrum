@@ -354,7 +354,7 @@ impl Explorer {
             "enter" if plain => match kind {
                 Kind::Commands => self.choose(window, cx),
                 Kind::Search => self.reveal_result(cx),
-                Kind::Go => self.accept_place(window, cx),
+                Kind::Go => self.accept_place(cx),
                 // Letting go of Return opens the second step. Holding it can
                 // never confirm what nobody has seen.
                 Kind::Choose => self.arm_place(cx),
