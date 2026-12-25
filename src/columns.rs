@@ -57,17 +57,27 @@ impl Columns {
             .map(|(_, width)| width)
             .sum()
     }
+}
 
+/// What the rows of one list have in common.
+pub(super) struct Beside {
+    pub(super) columns: Columns,
+    pub(super) clock: Clock,
+    /// Items that just appeared, by name.
+    pub(super) marks: Vec<(std::ffi::OsString, &'static str)>,
+}
+
+impl Beside {
     /// The cells of one row, in the order of the headers.
     pub(super) fn cells(
-        self,
+        &self,
         entry: &Entry,
         git: Option<(&'static str, u32)>,
-        clock: &Clock,
         color: u32,
         active: bool,
         look: Look,
     ) -> Vec<Div> {
+        let columns = self.columns;
         let cell = |width: f32| {
             div()
                 .flex_none()
@@ -78,14 +88,14 @@ impl Columns {
                 .text_color(rgb(color))
         };
         let mut cells = Vec::new();
-        if self.git {
+        if columns.git {
             cells.push(cell(GIT).when_some(git, |d, (label, color)| {
                 d.font_weight(FontWeight::SEMIBOLD)
                     .when(!active, |d| d.text_color(rgb(color)))
                     .child(label)
             }));
         }
-        if self.size {
+        if columns.size {
             // A folder has no size of its own. An empty cell is still loading.
             let text = match entry.size {
                 Some(size) => bytes(size),
@@ -94,11 +104,24 @@ impl Columns {
             };
             cells.push(cell(SIZE).pr(look.wide(16.)).text_right().child(text));
         }
-        if self.modified {
-            let text = entry.modified.map(|time| clock.say(time, self.short));
-            cells.push(cell(self.modified_width()).child(text.unwrap_or_default()));
+        if columns.modified {
+            let cell = cell(columns.modified_width());
+            let mark = self.marks.iter().find(|(name, _)| *name == entry.name);
+            cells.push(if let Some(&(_, text)) = mark {
+                let color = if active { look.sel_text } else { look.ok };
+                cell.flex()
+                    .items_center()
+                    .gap_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(color))
+                    .child(icon(Icon::Done, 12., color))
+                    .child(text)
+            } else {
+                let say = |time| self.clock.say(time, columns.short);
+                cell.child(entry.modified.map(say).unwrap_or_default())
+            });
         }
-        if self.kind {
+        if columns.kind {
             cells.push(cell(KIND).child(entry.label().into_owned()));
         }
         cells

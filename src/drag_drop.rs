@@ -1,4 +1,4 @@
-use super::*;
+use super::{work::Request, *};
 use ferrum::operations::Operation;
 use gpui::{Div, ExternalPaths, PromptLevel, Stateful};
 use std::{fs, os::unix::fs::MetadataExt};
@@ -41,19 +41,19 @@ impl Source {
         })
     }
 
-    fn copy(self, to: Destination, confirmed: bool) -> io::Result<Option<PathBuf>> {
+    fn copy(self, to: Destination, confirmed: bool) -> io::Result<Option<Request>> {
         if !confirmed {
             return Ok(None);
         }
-        let target = to
-            .path
-            .join(self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-        Operation::Copy(self.path, target.clone()).run_checked_to(
-            self.parent,
-            Some(self.inode),
-            Some(to.id),
-        )?;
-        Ok(Some(target))
+        let name = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let target = to.path.join(name);
+        file_actions::free(&target)?;
+        Ok(Some(Request {
+            operation: Operation::Copy(self.path, target),
+            directory_id: self.parent,
+            inode: Some(self.inode),
+            destination_id: Some(to.id),
+        }))
     }
 }
 
@@ -181,7 +181,7 @@ impl Explorer {
         let handle = window.window_handle();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
-            let result: io::Result<Option<PathBuf>> = async {
+            let result: io::Result<Option<Request>> = async {
                 let source = match incoming {
                     Incoming::Internal(source) => source,
                     Incoming::External(paths) => {
@@ -215,19 +215,7 @@ impl Explorer {
                     .await
             }
             .await;
-            let _ = view.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(Some(path)) => {
-                        this.reveal = Some(path);
-                        this.act(Action::Refresh, cx);
-                        this.notice = Some("Copied".into());
-                    }
-                    Ok(None) => (),
-                    Err(e) => this.error = Some(recovery::describe("Drop", &e)),
-                }
-                cx.notify();
-            });
+            let _ = view.update(cx, |this, cx| this.answered("Drop", result, cx));
         })
         .detach();
     }
@@ -258,25 +246,27 @@ mod tests {
         assert!(!folder.join("source").exists());
         fs::rename(&folder, root.join("saved"))?;
         fs::create_dir(&folder)?;
-        assert!(source.clone().copy(to.clone(), true).is_err());
+        let run = |source: Source| source.copy(to.clone(), true)?.unwrap().run();
+        assert!(run(source.clone()).is_err());
         fs::remove_dir(&folder)?;
         fs::rename(root.join("saved"), &folder)?;
         fs::rename(&file, root.join("orig"))?;
         fs::write(&file, "replacement")?;
-        assert!(source.copy(to.clone(), true).is_err());
+        assert!(run(source).is_err());
         let source = Source::external(&[file])?;
-        let copy = source.clone().copy(to.clone(), true)?.unwrap();
+        run(source.clone())?;
+        let copy = folder.join("source");
         assert_eq!(fs::read_to_string(&copy)?, "replacement");
         fs::write(&copy, "keep")?;
         assert_eq!(
-            source.copy(to.clone(), true).unwrap_err().kind(),
+            run(source).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read_to_string(copy)?, "keep");
         let link = root.join("shortcut");
         symlink("source", &link)?;
-        let copied = Source::external(&[link])?.copy(to, true)?.unwrap();
-        assert_eq!(fs::read_link(copied)?, Path::new("source"));
+        run(Source::external(&[link])?)?;
+        assert_eq!(fs::read_link(folder.join("shortcut"))?, Path::new("source"));
         fs::remove_dir_all(root)
     }
 }

@@ -3,7 +3,7 @@ use super::{
     toolbar::{tip, tool, Face},
     *,
 };
-use gpui::{Entity, ModifiersChangedEvent, Task};
+use gpui::{Div, Entity, ModifiersChangedEvent, Task};
 use std::time::Duration;
 
 /// Holding ⌘ this long shows shortcuts. A normal shortcut is quicker.
@@ -55,13 +55,16 @@ pub(super) struct Workspace {
     /// They have been seen, so the bar no longer mentions them.
     knows_hints: bool,
     hold: Option<Task<()>>,
+    work: work::Shared,
+    /// Someone closed the window while a change was running.
+    closing: bool,
 }
 
 impl Workspace {
     pub(super) fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.upgrade().is_none_or(|v| !v.read(cx).busy(cx))
+            weak.update(cx, |v, cx| v.may_close(cx)).unwrap_or(true)
         });
         cx.observe_window_appearance(window, |_, window, cx| {
             theme::set_appearance(window.appearance(), cx)
@@ -69,7 +72,10 @@ impl Workspace {
         .detach();
         cx.observe_window_activation(window, |this, _, cx| this.hide_hints(cx))
             .detach();
-        let first = Self::tab(path, window, cx);
+        let work = cx.new(|_| work::Work::default());
+        cx.observe(&work, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&work, window, Self::finished).detach();
+        let first = Self::tab(path, &work, window, cx);
         Self {
             panes: vec![Pane::new(first)],
             active: 0,
@@ -78,26 +84,110 @@ impl Workspace {
             hints: false,
             knows_hints: false,
             hold: None,
+            work,
+            closing: false,
         }
     }
 
-    fn tab(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Entity<Explorer> {
-        let tab = cx.new(|cx| Explorer::new(path, window, cx));
+    fn tab(
+        path: PathBuf,
+        work: &work::Shared,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Explorer> {
+        let tab = cx.new(|cx| Explorer::new(path, work.clone(), window, cx));
         cx.observe(&tab, |_, _, cx| cx.notify()).detach();
         tab
     }
 
-    fn busy(&self, cx: &App) -> bool {
-        self.panes
-            .iter()
-            .flat_map(|p| &p.tabs)
-            .any(|t| t.read(cx).busy)
+    fn all_tabs(&self) -> impl Iterator<Item = &Entity<Explorer>> {
+        self.panes.iter().flat_map(|pane| &pane.tabs)
     }
 
-    pub(super) fn quit(&self, window: &mut Window, cx: &App) {
-        if !self.busy(cx) {
+    /// Whether the window can close now. If a change is running, it closes once
+    /// that is done.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.all_tabs().any(|tab| tab.read(cx).busy) {
+            return false;
+        }
+        self.closing = !self.work.read(cx).idle();
+        cx.notify();
+        !self.closing
+    }
+
+    pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(cx) {
             window.remove_window();
         }
+    }
+
+    /// A change ended. Read the folders it touched again, wherever they are open.
+    fn finished(
+        &mut self,
+        work: &work::Shared,
+        event: &work::Finished,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<_> = self.all_tabs().cloned().collect();
+        for tab in tabs {
+            let affected = tab.read(cx).browser.current().is_some_and(|folder| {
+                let path = folder.path();
+                event.folders.iter().any(|folder| folder == path)
+                    || event
+                        .gone
+                        .as_ref()
+                        .is_some_and(|gone| path.starts_with(gone))
+            });
+            if affected {
+                tab.update(cx, |view, cx| view.refresh_quietly(cx));
+            }
+        }
+        if self.closing && work.read(cx).idle() {
+            // Stay open to report a failure.
+            self.closing = false;
+            if work.read(cx).failure().is_none() {
+                window.remove_window();
+            }
+        }
+    }
+
+    /// Go to the last result. The focus stays where it is.
+    fn show_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.work.update(cx, |work, cx| work.show_last(cx)) else {
+            return;
+        };
+        let here = self.active;
+        let shown = |side: &usize| {
+            let folder = self.panes[*side].current().read(cx).browser.current();
+            folder.map(Browser::path) == item.parent()
+        };
+        let sides = if self.split {
+            vec![here, 1 - here]
+        } else {
+            vec![here]
+        };
+        if let Some(side) = sides.into_iter().find(shown) {
+            let tab = self.panes[side].current().clone();
+            return tab.update(cx, |view, cx| view.show(&item, window, cx));
+        }
+        if window.viewport_size().width < look(cx).wide(600.) {
+            let tab = self.panes[here].current().clone();
+            return tab.update(cx, |view, cx| view.visit(&item, window, cx));
+        }
+        let there = if self.panes.len() == 1 {
+            let folder = item.parent().unwrap_or(&item).to_owned();
+            let tab = Self::tab(folder, &self.work, window, cx);
+            tab.update(cx, |view, _| view.reveal = Some(item));
+            self.panes.push(Pane::new(tab));
+            here
+        } else {
+            let tab = self.panes[1 - here].current().clone();
+            tab.update(cx, |view, cx| view.visit(&item, window, cx));
+            here
+        };
+        self.split = true;
+        self.focus(there, window, cx);
     }
 
     fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,7 +214,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Explorer> {
         let view = self.panes[side].current().read(cx);
-        Self::tab(view.path().to_owned(), window, cx)
+        Self::tab(view.path().to_owned(), &self.work, window, cx)
     }
 
     fn new_tab(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -158,7 +248,7 @@ impl Workspace {
             self.split = false;
             self.focus(0, window, cx);
         } else {
-            window.remove_window();
+            self.quit(window, cx);
         }
     }
 
@@ -178,6 +268,7 @@ impl Workspace {
                 self.panes[side].cycle(id == Id::PreviousTab);
                 self.focus(side, window, cx);
             }
+            Id::ShowResult => self.show_result(window, cx),
             Id::Larger => self.resize(look(cx).step + 1, cx),
             Id::Smaller => self.resize(look(cx).step.saturating_sub(1), cx),
             Id::NormalSize => self.resize(0, cx),
@@ -226,6 +317,7 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_hints(cx);
+        self.closing = false;
         let key = &event.keystroke;
         if key.modifiers.platform && !key.modifiers.control && key.key == "q" {
             self.quit(window, cx);
@@ -503,9 +595,25 @@ impl Workspace {
         let width = f32::from(window.viewport_size().width);
         let view = self.panes[self.active].current().read(cx);
         let state = view.state(cx);
-        let (busy, covered) = (view.busy, view.covered().is_some());
+        let covered = view.covered().is_some();
         let show_hints = self.hints && !covered;
-        let message = view.facts(window, cx).message();
+        let facts = bar::Facts {
+            closing: self.closing,
+            ..view.facts(window, cx)
+        };
+        let mut message = facts.message();
+        let work = self.work.read(cx);
+        let active = work.progress().is_some() || work.last().is_some_and(|(_, fresh)| fresh);
+        // What is running, or the last result, needs about half of the bar.
+        let room = px(if active { width * 0.45 } else { width - 180. });
+        if active && message.tone == Tone::Plain && !message.strong.is_empty() {
+            let bold = FontWeight::SEMIBOLD;
+            let used = toolbar::width(&message.strong, px(12.), bold, window)
+                + toolbar::width(&message.text, px(12.), FontWeight::NORMAL, window);
+            if used + px(40.) > room {
+                message.text.clear();
+            }
+        }
         let (behind, edge, shape) = match message.tone {
             _ if show_hints => (look.chrome, look.border, None),
             Tone::Plain => (look.chrome, look.border, None),
@@ -567,7 +675,7 @@ impl Workspace {
                         .text_color(rgb(look.text))
                         .child(toolbar::fit(
                             &message.strong,
-                            px(width - 180.),
+                            room,
                             px(12.),
                             FontWeight::SEMIBOLD,
                             window,
@@ -602,18 +710,66 @@ impl Workspace {
                     .child(icon(Icon::Close, 14., look.text))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let tab = this.panes[this.active].current().clone();
-                        tab.update(cx, |view, cx| {
-                            view.error = None;
+                        let own = tab.update(cx, |view, cx| {
                             cx.notify();
-                        })
+                            view.error.take().is_some()
+                        });
+                        if !own {
+                            this.work.update(cx, |work, cx| work.dismiss(cx));
+                        }
                     })),
             )
         })
-        .when(busy && !loud, |d| {
-            d.child(icon(Icon::Running, 14., look.accent))
-                .child(div().flex_none().pr_2().child("Working…"))
+        .when(!loud && !self.closing, |d| {
+            self.activity(d, quiet, window, cx)
         })
-        .when(quiet && !busy && !self.knows_hints && width >= 540., |d| {
+    }
+
+    /// The right end of the bar: what is running, or else the last result.
+    fn activity(&self, bar: Div, quiet: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let look = look(cx);
+        let wide = window.viewport_size().width >= px(540.);
+        let room = px(if wide { 220. } else { 120. });
+        let name = |name: &str| {
+            let weight = FontWeight::SEMIBOLD;
+            div()
+                .flex_none()
+                .font_weight(weight)
+                .text_color(rgb(look.text))
+                .child(toolbar::fit(name, room, px(12.), weight, window))
+        };
+        let work = self.work.read(cx);
+        let line = div().flex().flex_none().items_center().gap(px(5.)).pr_2();
+        if let Some((doing, item, place, time, others)) = work.progress() {
+            return bar.child(
+                line.child(icon(Icon::Running, 14., look.accent))
+                    .child(doing)
+                    .child(name(item))
+                    .when_some(place.filter(|_| wide), |d, place| {
+                        d.child(format!("to {place}"))
+                    })
+                    .child(time)
+                    .when(others > 0, |d| d.child(format!("and {others} more"))),
+            );
+        }
+        if let Some((last, true)) = work.last() {
+            let line = line
+                .child(icon(Icon::Done, 14., look.ok))
+                .child(last.done)
+                .child(name(&last.name))
+                .when(wide && last.done != "Created", |d| {
+                    d.child(format!("to {}", last.place))
+                });
+            let state = self.panes[self.active].current().read(cx).state(cx);
+            return bar.child(line).child(
+                button("show", "Show", look)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.click(Id::ShowResult, window, cx)),
+                    )
+                    .tooltip(tip(Id::ShowResult, &state)),
+            );
+        }
+        bar.when(quiet && !self.knows_hints && wide, |d| {
             d.child(div().flex_none().pr_2().child("Hold ⌘ for shortcuts"))
         })
     }
@@ -648,6 +804,11 @@ impl Render for Workspace {
             .text_color(rgb(look.text))
             .text_size(px(13.))
             .capture_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.closing) {
+                    cx.notify();
+                }
+            }))
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .map(|d| commands::handle(d, &[Scope::Window], &state, cx, Self::run))
             .on_action(cx.listener(|_, _: &menu::Minimize, window, _| {

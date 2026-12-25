@@ -1,4 +1,5 @@
 //! A search owns one in-memory index. Only the worker touches the filesystem.
+use ferrum::unfinished::Names;
 use rustix::fs::{statat, AtFlags, Dir, FileType};
 use std::{
     collections::BTreeMap,
@@ -45,6 +46,9 @@ struct Stamp {
     id: (u64, u64),
     modified: (i64, i64),
     changed: (i64, i64),
+    /// Left out while a copy or move is writing them. The folder itself does not
+    /// change again when that ends, so they are part of its stamp.
+    unfinished: Names,
 }
 
 struct Listing {
@@ -78,6 +82,9 @@ impl Index {
             let entry = entry?;
             let bytes = entry.file_name().to_bytes();
             if bytes == b"." || bytes == b".." || (!self.hidden && bytes.starts_with(b".")) {
+                continue;
+            }
+            if stamp.unfinished.contain(OsStr::from_bytes(bytes)) {
                 continue;
             }
             let kind = match entry.file_type() {
@@ -124,6 +131,7 @@ impl Index {
             id: (meta.dev(), meta.ino()),
             modified: (meta.mtime(), meta.mtime_nsec()),
             changed: (meta.ctime(), meta.ctime_nsec()),
+            unfinished: Names::within(&self.root.join(relative)),
         };
         if relative.as_os_str().is_empty() && self.id != stamp.id {
             return Err(io::Error::other(
@@ -447,5 +455,29 @@ mod tests {
         accept(&mut browser)?;
         assert_eq!(browser.current().unwrap().path(), root.0.join("folder"));
         Ok(())
+    }
+
+    #[test]
+    fn a_finished_copy_appears_although_its_folder_did_not_change_again() -> io::Result<()> {
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("ferrum-search-copy-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let meta = root.metadata()?;
+        let mut index = Index {
+            root: root.clone(),
+            id: (meta.dev(), meta.ino()),
+            hidden: false,
+            folders: BTreeMap::new(),
+            skipped: 0,
+        };
+        let copy = ferrum::unfinished::hide(&root.join("half.mov"));
+        fs::write(root.join("half.mov"), "part")?;
+        index.refresh(&|| false)?;
+        assert!(index.find("half").hits.is_empty());
+        drop(copy);
+        assert!(index.refresh(&|| false)?);
+        assert_eq!(index.find("half").hits.len(), 1);
+        fs::remove_dir_all(root)
     }
 }

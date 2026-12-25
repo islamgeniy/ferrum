@@ -26,7 +26,11 @@ const RECOVER: &[(Id, &str)] = &[(Id::Reload, "Reload"), (Id::Recover, "Find par
 /// What the bar knows about the focused tab.
 #[derive(Clone, Default)]
 pub(super) struct Facts {
+    /// The window waits for running changes before it closes.
+    pub(super) closing: bool,
     pub(super) error: Option<String>,
+    /// A change that did not work out, in any tab.
+    pub(super) failure: Option<String>,
     /// The status of search, a preview or ⌘K while it covers the list.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
@@ -55,6 +59,15 @@ fn message(tone: Tone, text: impl Into<String>) -> Message {
 impl Facts {
     /// Highest priority first.
     pub(super) fn message(self) -> Message {
+        if self.closing {
+            return Message {
+                strong: "Closing soon.".into(),
+                ..message(
+                    Tone::Busy,
+                    "Ferrum waits for running changes. Press a key or click to stay.",
+                )
+            };
+        }
         if let Some(error) = self.error {
             // An unavailable folder keeps its way out next to the reason.
             return Message {
@@ -65,6 +78,12 @@ impl Facts {
                 },
                 dismiss: true,
                 ..message(Tone::Error, error)
+            };
+        }
+        if let Some(failure) = self.failure {
+            return Message {
+                dismiss: true,
+                ..message(Tone::Error, failure)
             };
         }
         if let Some(cover) = self.cover {
@@ -152,7 +171,9 @@ mod tests {
     #[test]
     fn the_most_important_message_wins() {
         let mut facts = Facts {
+            closing: true,
             error: Some("Copy failed".into()),
+            failure: Some("photo did not reach Work".into()),
             cover: Some("3 found".into()),
             loading: true,
             listed: true,
@@ -163,11 +184,16 @@ mod tests {
             item: Some(("notes.txt".into(), "12 KB".into())),
         };
         let say = |facts: &Facts| facts.clone().message();
+        assert_eq!(say(&facts).strong, "Closing soon.");
+        facts.closing = false;
         assert_eq!(
             (say(&facts).tone, say(&facts).text.as_str()),
             (Tone::Error, "Copy failed")
         );
         facts.error = None;
+        assert_eq!(say(&facts).text, "photo did not reach Work");
+        assert!(say(&facts).dismiss);
+        facts.failure = None;
         assert_eq!(say(&facts).text, "3 found");
         facts.cover = None;
         assert_eq!(say(&facts).tone, Tone::Busy);

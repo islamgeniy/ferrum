@@ -8,6 +8,7 @@ pub mod order;
 pub mod packages;
 mod read;
 mod scan;
+pub mod unfinished;
 use order::{Column, Order};
 pub use read::FileKind;
 pub use scan::BackgroundBrowser;
@@ -45,8 +46,9 @@ pub struct Browser {
 /// A folder with more items than this shows names before sizes and dates.
 const LARGE: usize = 2_048;
 
-fn shown(hidden: bool) -> impl Fn(&std::ffi::OsStr) -> bool {
-    move |name| hidden || !name.as_encoded_bytes().starts_with(b".")
+fn shown(folder: &std::path::Path, hidden: bool) -> impl Fn(&std::ffi::OsStr) -> bool {
+    let unfinished = unfinished::Names::within(folder);
+    move |name| (hidden || !name.as_encoded_bytes().starts_with(b".")) && !unfinished.contain(name)
 }
 
 impl Browser {
@@ -64,11 +66,13 @@ impl Browser {
         let order = order::of(&path);
         // Sorting by size or date has to wait for them.
         let needed = matches!(order.column, Column::Size | Column::Modified);
-        let details = read::details(&path, shown(hidden), |count| needed || count <= LARGE)?;
+        let details = read::details(&path, shown(&path, hidden), |count| {
+            needed || count <= LARGE
+        })?;
         let detailed = details.is_some();
         let items = match details {
             Some(items) => items,
-            None => read::names(&path, shown(hidden))?,
+            None => read::names(&path, shown(&path, hidden))?,
         };
         let mut entries: Vec<_> = items
             .into_iter()

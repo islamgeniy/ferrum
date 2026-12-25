@@ -21,7 +21,7 @@ mod benchmark;
 mod bar;
 #[path = "../columns.rs"]
 mod columns;
-use columns::{Clock, Columns};
+use columns::{Beside, Clock, Columns};
 #[path = "../commands.rs"]
 mod commands;
 use commands::{Id, Scope};
@@ -63,6 +63,8 @@ mod toolbar;
 use toolbar::button;
 #[path = "../trash_dialog.rs"]
 mod trash_dialog;
+#[path = "../work.rs"]
+mod work;
 #[path = "../workspace.rs"]
 mod workspace;
 use history::{Direction, History};
@@ -88,10 +90,16 @@ struct Explorer {
     scroll: UniformListScrollHandle,
     selected: usize,
     loading: bool,
+    /// The folder is being read again after a change, without anybody asking.
+    quiet: bool,
+    /// A change ended while another folder was loading. Read this one again.
+    again: bool,
     /// Set once a folder takes long enough to load that it is worth saying so.
     slow: bool,
     _slow_timer: Option<gpui::Task<()>>,
+    /// A question about this tab is open.
     busy: bool,
+    work: work::Shared,
     reveal: Option<PathBuf>,
     notice: Option<String>,
     error: Option<String>,
@@ -136,7 +144,13 @@ enum Action {
 }
 
 impl Explorer {
-    fn new(initial: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        initial: PathBuf,
+        work: work::Shared,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&work, |_, _, cx| cx.notify()).detach();
         cx.on_release(|this, cx| this.clear_preview(None, cx))
             .detach();
         let focus = cx.focus_handle();
@@ -174,9 +188,12 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             selected: 0,
             loading: true,
+            quiet: false,
+            again: false,
             slow: false,
             _slow_timer: None,
             busy: false,
+            work,
             reveal: None,
             notice: None,
             error: None,
@@ -192,6 +209,7 @@ impl Explorer {
     fn complete(&mut self, cx: &mut Context<Self>) {
         let previous_id = self.browser.current().map(|b| b.directory_id);
         let position = History::capture(self.browser.current(), self.selected, &self.scroll);
+        let top = self.top_row(cx);
         let Some(result) = self.browser.poll() else {
             if self.browser.poll_details() {
                 cx.notify();
@@ -199,6 +217,9 @@ impl Explorer {
             return;
         };
         self.browser.poll_details();
+        if std::mem::take(&mut self.quiet) && !self.loading {
+            return self.settle(position, top, result, cx);
+        }
         self.loading = false;
         self.slow = false;
         self._slow_timer = None;
@@ -213,6 +234,13 @@ impl Explorer {
             Ok(()) => {
                 #[cfg(feature = "benchmark")]
                 benchmark::loaded();
+                let current = self.browser.current().unwrap();
+                let folder = current.path().to_owned();
+                let left = position.as_ref().map(history::Position::folder);
+                if let Some(left) = left.filter(|left| *left != folder) {
+                    let left = left.to_owned();
+                    self.work.update(cx, |work, cx| work.clear_marks(&left, cx));
+                }
                 let current = self.browser.current().unwrap();
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
                 self.git = None;
@@ -231,9 +259,138 @@ impl Explorer {
                 if refresh_git {
                     self.refresh_git(cx);
                 }
+                self.show_hidden_result(reveal, cx);
+            }
+        }
+        if std::mem::take(&mut self.again) && !self.loading {
+            self.refresh_quietly(cx);
+        }
+        cx.notify();
+    }
+
+    /// The row at the top of the list, and its item.
+    fn top_row(&self, cx: &App) -> Option<(usize, u64)> {
+        let offset = self.scroll.0.borrow().base_handle.offset().y;
+        let row = (-offset / px(look(cx).row())).floor().max(0.) as usize;
+        let entry = self.browser.current()?.entries().get(row)?;
+        Some((row, entry.inode))
+    }
+
+    /// Read this folder again because a change ended. Nobody asked for it, so
+    /// nothing they do may be interrupted.
+    fn refresh_quietly(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.again = true;
+        } else if self.browser.request("r").is_ok() {
+            self.quiet = true;
+            cx.notify();
+        }
+    }
+
+    /// Put a quiet reading in place. The selected item, the rows on screen and an
+    /// open search or preview stay as they are.
+    fn settle(
+        &mut self,
+        position: Option<history::Position>,
+        top: Option<(usize, u64)>,
+        result: io::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        // A folder that cannot be read is stale now, and the bar says so.
+        if let (Ok(()), Some(current)) = (result, self.browser.current()) {
+            let entries = current.entries();
+            let row = history::landing_row(position.as_ref(), None, current);
+            let same = position.is_some_and(|p| p.is_on(entries.get(row)));
+            self.selected = row;
+            if !same {
+                self.item_menu = None;
+            }
+            // Items above the first visible row may have come or gone.
+            if let Some((old, inode)) = top {
+                if let Some(new) = entries.iter().position(|e| e.inode == inode) {
+                    let list = self.scroll.0.borrow().base_handle.clone();
+                    let moved = px(look(cx).row()) * (new as f32 - old as f32);
+                    let offset = list.offset();
+                    list.set_offset(gpui::point(offset.x, offset.y - moved));
+                }
+            }
+            if self.git.is_some() {
+                self.refresh_git(cx);
             }
         }
         cx.notify();
+    }
+
+    /// A result whose name starts with a dot needs hidden files to be shown.
+    fn show_hidden_result(&mut self, reveal: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some((path, folder)) = reveal.zip(self.browser.current()) else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default();
+        let missing = !folder.hidden()
+            && name.as_encoded_bytes().starts_with(b".")
+            && path.parent() == Some(folder.path())
+            && std::fs::symlink_metadata(&path).is_ok();
+        if missing {
+            self.act(Action::Hidden, cx);
+            self.reveal = Some(path);
+        }
+    }
+
+    /// Select an item in the folder on screen.
+    fn show(&mut self, item: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.uncover(window, cx);
+        let found = self.browser.current().and_then(|folder| {
+            let entries = folder.entries().iter();
+            let mut names = entries.map(|e| Some(e.name.as_os_str()));
+            names.position(|name| name == item.file_name())
+        });
+        if let Some(row) = found {
+            self.selected = row;
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+            cx.notify();
+        } else {
+            self.act(Action::Refresh, cx);
+            self.reveal = Some(item.to_owned());
+        }
+    }
+
+    /// Open the folder of an item and select it there.
+    fn visit(&mut self, item: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = item.parent().map(Path::to_owned) else {
+            return;
+        };
+        self.uncover(window, cx);
+        self.history.cancel_pending();
+        let hidden = self.browser.current().is_some_and(Browser::hidden);
+        let opened = if self.browser.current().is_some() {
+            self.browser.revisit(folder, hidden)
+        } else {
+            open(folder.clone(), self.wake.clone()).map(|browser| {
+                self.browser = browser;
+                self.initial = folder;
+            })
+        };
+        match opened {
+            Ok(()) => {
+                self.reveal = Some(item.to_owned());
+                self.error = None;
+                self.notice = None;
+                self.start_loading(cx);
+            }
+            Err(error) => self.error = Some(recovery::describe("Could not open folder", &error)),
+        }
+        cx.notify();
+    }
+
+    /// The selection moved, so old messages and marks have done their work.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        if let Some(folder) = self.browser.current() {
+            let folder = folder.path().to_owned();
+            self.work
+                .update(cx, |work, cx| work.clear_marks(&folder, cx));
+        }
     }
 
     fn package_selected(&self) -> bool {
@@ -442,7 +599,7 @@ impl Explorer {
                     },
                 );
                 self.error = None;
-                self.notice = None;
+                self.moved(cx);
                 cx.notify();
             }
             _ => {}
@@ -462,7 +619,7 @@ impl Explorer {
         index: usize,
         entry: &Entry,
         focused: bool,
-        (columns, clock): (Columns, &Clock),
+        beside: &Beside,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -473,7 +630,7 @@ impl Explorer {
         let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
         let name = toolbar::fit(
             &display(&entry.name),
-            self.list_width(window) - taken - look.wide(columns.width()),
+            self.list_width(window) - taken - look.wide(beside.columns.width()),
             look.names(),
             FontWeight::NORMAL,
             window,
@@ -492,7 +649,7 @@ impl Explorer {
             .git
             .as_ref()
             .and_then(|git| git.label(&entry.name, &look));
-        let beside = if active { look.sel_text2 } else { look.text2 };
+        let color2 = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
             .map(|d| self.draggable(d, entry, cx))
@@ -517,6 +674,9 @@ impl Explorer {
                 if this.busy {
                     return;
                 }
+                if this.selected != index {
+                    this.moved(cx);
+                }
                 this.selected = index;
                 this.notice = None;
                 if event.click_count() == 2 {
@@ -528,6 +688,9 @@ impl Explorer {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     if !this.busy {
+                        if this.selected != index {
+                            this.moved(cx);
+                        }
                         this.selected = index;
                         this.open_item_menu(event.position, item_menu::ITEM, cx);
                     }
@@ -547,7 +710,7 @@ impl Explorer {
                     .child(icon(shape, look.icon(), color))
                     .child(name),
             )
-            .children(columns.cells(entry, git, clock, beside, active, look))
+            .children(beside.cells(entry, git, color2, active, look))
     }
 
     /// The width of this pane's list.
@@ -592,7 +755,9 @@ impl Explorer {
         flags.extend(self.git.as_ref().map(git_status::Snapshot::summary));
         let narrow = self.list_width(window) < look(cx).wide(440.);
         bar::Facts {
+            closing: false,
             error: self.error.clone(),
+            failure: self.work.read(cx).failure().cloned(),
             cover: match (&self.palette, &self.preview, &self.search) {
                 (Some(palette), ..) => Some(palette.words(&self.state(cx))),
                 (_, Some(preview), _) => Some(preview.info()),
@@ -654,7 +819,12 @@ impl Render for Explorer {
         let room = self.list_width(window) / look.wide(1.);
         let sorted = browser.map_or(Column::Name, |b| b.order().column);
         let columns = Columns::fit(room, self.git.is_some(), sorted);
-        let clock = Clock::now();
+        let marks = browser.map(|b| self.work.read(cx).marks(b.path()));
+        let beside = Beside {
+            columns,
+            clock: Clock::now(),
+            marks: marks.unwrap_or_default(),
+        };
         div()
             .size_full()
             .flex()
@@ -709,16 +879,7 @@ impl Render for Explorer {
                                 let focused = this.focus.is_focused(window);
                                 let entries = this.browser.current().unwrap().entries();
                                 range
-                                    .map(|i| {
-                                        this.row(
-                                            i,
-                                            &entries[i],
-                                            focused,
-                                            (columns, &clock),
-                                            window,
-                                            cx,
-                                        )
-                                    })
+                                    .map(|i| this.row(i, &entries[i], focused, &beside, window, cx))
                                     .collect::<Vec<_>>()
                             }),
                         )
