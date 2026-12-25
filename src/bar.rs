@@ -31,7 +31,7 @@ pub(super) struct Facts {
     pub(super) error: Option<String>,
     /// A change that did not work out, in any tab.
     pub(super) failure: Option<String>,
-    /// The status of search, a preview or ⌘K while it covers the list.
+    /// More about a search, or about a preview while it covers the list.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
     /// A listing is on screen.
@@ -115,16 +115,21 @@ impl Facts {
                 ..message(Tone::Plain, facts)
             };
         }
-        let count = match self.count {
-            1 => "1 item".into(),
-            n => format!("{} items", grouped(n)),
-        };
-        let parts: Vec<_> = std::iter::once(count).chain(self.flags).collect();
+        let parts: Vec<_> = std::iter::once(items(self.count))
+            .chain(self.flags)
+            .collect();
         message(Tone::Plain, parts.join("  ·  "))
     }
 }
 
-fn grouped(number: usize) -> String {
+pub(super) fn items(count: usize) -> String {
+    match count {
+        1 => "1 item".into(),
+        n => format!("{} items", grouped(n)),
+    }
+}
+
+pub(super) fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (i, digit) in digits.chars().enumerate() {

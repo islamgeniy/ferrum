@@ -1,0 +1,400 @@
+//! Search and Commands open over the lists. Both have a text field, a strip that
+//! says what Return will do, and a list. This holds what they share.
+use super::{field::TextField, theme::Look, *};
+use gpui::{AnyElement, Div, Entity, Subscription};
+
+/// Rows are a little taller than in a file list.
+const EXTRA: f32 = 2.;
+const FIELD: f32 = 40.;
+const STRIP: f32 = 28.;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Word {
+    Plain(String),
+    /// A name, which is bold and loses its middle when there is no room.
+    Name(String),
+}
+
+/// What Return will do. The strip prints the words and Return runs the action,
+/// so the two can never disagree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Strip<A> {
+    pub(super) words: Vec<Word>,
+    /// None if Return does nothing. The words then say why.
+    pub(super) action: Option<A>,
+}
+
+impl<A> Strip<A> {
+    pub(super) fn does(words: Vec<Word>, action: A) -> Self {
+        Self {
+            words,
+            action: Some(action),
+        }
+    }
+
+    pub(super) fn nothing(why: impl Into<String>) -> Self {
+        Self {
+            words: vec![Word::Plain(why.into())],
+            action: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn text(&self) -> String {
+        let words = self.words.iter().map(|word| match word {
+            Word::Plain(text) | Word::Name(text) => text.as_str(),
+        });
+        words.collect()
+    }
+
+    fn render(
+        &self,
+        more: Option<&'static str>,
+        width: Pixels,
+        look: Look,
+        window: &Window,
+    ) -> Div {
+        const SIZE: Pixels = px(12.);
+        let bold = FontWeight::SEMIBOLD;
+        let measure = |word: &Word| match word {
+            Word::Plain(text) => toolbar::width(text, SIZE, FontWeight::NORMAL, window),
+            Word::Name(_) => px(0.),
+        };
+        let plain = self.words.iter().map(measure).fold(px(0.), |a, b| a + b);
+        let names = self.words.iter().filter(|w| matches!(w, Word::Name(_)));
+        let names = names.count().max(1) as f32;
+        let used = px(if more.is_some() { 120. } else { 50. });
+        let room = ((width - used - plain) / names).max(px(60.));
+        let ready = self.action.is_some();
+        let words = self.words.iter().map(|word| match word {
+            Word::Plain(text) => div().min_w_0().truncate().child(text.clone()),
+            Word::Name(name) => div()
+                .flex_none()
+                .font_weight(bold)
+                .child(toolbar::fit(name, room, SIZE, bold, window)),
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(STRIP))
+            .px(px(14.))
+            .gap(px(14.))
+            .bg(rgb(if ready { look.tint } else { look.chrome }))
+            .border_b_1()
+            .border_color(rgb(look.separator))
+            .text_size(SIZE)
+            .text_color(rgb(if ready { look.text } else { look.text2 }))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .mr(px(7.))
+                            .font_weight(bold)
+                            .text_color(rgb(if ready { look.accent } else { look.text2 }))
+                            .child("↩"),
+                    )
+                    .children(words),
+            )
+            .when_some(more.filter(|_| ready), |d, more| {
+                d.child(div().flex_none().text_color(rgb(look.text2)).child(more))
+            })
+    }
+}
+
+/// The parts that differ between overlays.
+pub(super) struct Parts<A> {
+    pub(super) field: Entity<TextField>,
+    pub(super) shape: Icon,
+    pub(super) hint: &'static str,
+    /// A note at the right end of the field.
+    pub(super) note: String,
+    pub(super) strip: Strip<A>,
+    /// Another key for the same item.
+    pub(super) more: Option<&'static str>,
+    /// Rows that fit without scrolling, if the window is tall enough.
+    pub(super) rows: usize,
+    pub(super) list: AnyElement,
+}
+
+pub(super) fn row_height(look: Look) -> Pixels {
+    px(look.row() + EXTRA)
+}
+
+/// How wide an overlay is in this window.
+pub(super) fn width(look: Look, window: &Window) -> Pixels {
+    look.wide(560.).min(window.viewport_size().width - px(48.))
+}
+
+/// How tall the list is. `top` is where the overlay starts in the window.
+fn list_height(rows: usize, row: f32, top: f32, window: f32) -> f32 {
+    // Leave the bar at the bottom in view, and some space above it.
+    let room = window - top - FIELD - STRIP - 28. - 10. - 2.;
+    (rows as f32 * row + 8.).min(room).max(row + 8.)
+}
+
+/// A new field for `view`. `changed` runs when its text is different.
+pub(super) fn field(
+    cx: &mut Context<Explorer>,
+    changed: fn(&mut Explorer, &mut Context<Explorer>),
+) -> (Entity<TextField>, [Subscription; 2]) {
+    let field = cx.new(|_| TextField::default());
+    let watch = [
+        cx.observe(&field, |_, _, cx| cx.notify()),
+        cx.subscribe(&field, move |this, _, _: &field::Changed, cx| {
+            changed(this, cx);
+            cx.notify();
+        }),
+    ];
+    (field, watch)
+}
+
+impl Explorer {
+    /// The field of the open overlay.
+    fn overlay_field(&self) -> Option<&Entity<TextField>> {
+        let palette = self.palette.as_ref().map(|palette| &palette.field);
+        palette.or(self.search.as_ref().map(|search| &search.field))
+    }
+
+    pub(super) fn has_overlay(&self) -> bool {
+        self.overlay_field().is_some()
+    }
+
+    /// The list behind it gets the keys back.
+    pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        if !self.has_overlay() {
+            return;
+        }
+        self.palette = None;
+        if self.search.take().is_some() {
+            self.error = None;
+        }
+        cx.notify();
+    }
+
+    fn overlay_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.overlay_field().cloned() else {
+            return;
+        };
+        let key = &event.keystroke;
+        // While text is composed, these keys belong to the input system.
+        let composing = field.read(cx).composing();
+        let used = !self.busy
+            && ((!composing && self.overlay_command(event, window, cx))
+                || field.update(cx, |field, cx| field.key(key, cx)));
+        if used || menu::owns(key) || key.key == "tab" {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    /// A key that moves through the list, runs something or closes the overlay.
+    fn overlay_command(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let command = commands::for_key(key).map(|command| command.id);
+        let held = menu::held(event);
+        match key.key.as_str() {
+            "escape" => self.close_overlay(cx),
+            "enter" if !key.modifiers.modified() => {
+                if held {
+                } else if self.palette.is_some() {
+                    self.choose(window, cx);
+                } else {
+                    self.reveal_result(cx);
+                }
+            }
+            "up" | "down" if !key.modifiers.modified() => {
+                let down = key.key == "down";
+                if self.palette.is_some() {
+                    self.step_palette(down, cx);
+                } else {
+                    self.step_search(down, cx);
+                }
+            }
+            _ => match command {
+                Some(id @ (Id::Search | Id::Commands)) if !held => {
+                    if self.covered() == Some(Id::Search) && id == Id::Search {
+                        if let Some(field) = self.overlay_field().cloned() {
+                            field.update(cx, |field, cx| field.select_all(cx));
+                        }
+                    } else {
+                        self.click(id, window, cx);
+                    }
+                }
+                Some(Id::Open) if self.search.is_some() && !held => self.open_result(cx),
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    /// The open overlay, `top` below the start of the lists.
+    pub(super) fn overlay(
+        &self,
+        top: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(palette) = &self.palette {
+            let parts = palette.parts(self, cx);
+            return Some(self.panel(parts, top, window, cx));
+        }
+        let search = self.search.as_ref()?;
+        let parts = self.search_parts(search, cx);
+        Some(self.panel(parts, top, window, cx))
+    }
+
+    fn panel<A>(
+        &self,
+        parts: Parts<A>,
+        top: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const TOOLBAR: f32 = 36.;
+        // The input system has Return until the text is accepted.
+        let strip = if parts.field.read(cx).composing() {
+            Strip::nothing("Accept the text you are composing.")
+        } else {
+            parts.strip
+        };
+        let look = look(cx);
+        let view = window.viewport_size();
+        let width = width(look, window);
+        let height = list_height(
+            parts.rows,
+            look.row() + EXTRA,
+            f32::from(top) + TOOLBAR,
+            f32::from(view.height),
+        );
+        let field = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(FIELD))
+            .pl(px(14.))
+            .pr_2()
+            .border_b_1()
+            .border_color(rgb(look.accent))
+            .child(icon(parts.shape, 16., look.accent))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .child(field::view(&parts.field, &self.focus, parts.hint, look)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(width * 0.4)
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(look.text2))
+                    .child(parts.note),
+            )
+            .child(
+                button("close-overlay", "Esc", look)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))),
+            );
+        let panel = div()
+            .id("overlay")
+            .absolute()
+            .top(top)
+            .left((view.width - width) / 2.)
+            .w(width)
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| {
+                cx.set_global(Clicked(None));
+                cx.stop_propagation();
+            })
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(look.border))
+            .bg(rgb(look.overlay))
+            .shadow_lg()
+            .text_size(look.names())
+            .text_color(rgb(look.text))
+            .child(field)
+            .child(strip.render(parts.more, width, look, window))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(height))
+                    .px(px(6.))
+                    .py_1()
+                    .child(parts.list),
+            );
+        div()
+            .id(("overlay-area", cx.entity_id()))
+            .absolute()
+            .size_full()
+            .occlude()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::overlay_key))
+            .map(|d| field::edits(d, &parts.field))
+            // A click beside it only closes it.
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                cx.set_global(Clicked(None));
+                this.close_overlay(cx);
+                cx.stop_propagation();
+            }))
+            .child(panel)
+            .into_any_element()
+    }
+}
+
+/// One row in the list of an overlay.
+pub(super) fn row(id: impl Into<gpui::ElementId>, on: bool, look: Look) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(row_height(look))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .rounded(px(5.))
+        .whitespace_nowrap()
+        .when(on, |d| d.bg(rgb(look.sel)).text_color(rgb(look.sel_text)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_leaves_the_bar_in_view() {
+        // The usual window, one pane.
+        assert_eq!(list_height(10, 26., 66., 542.), 268.);
+        for (top, window) in [(66., 320.), (122., 320.), (150., 400.)] {
+            let height = list_height(12, 26., top, window);
+            assert!(
+                top + FIELD + STRIP + height + 2. <= window - 28.,
+                "{height}"
+            );
+        }
+        // One row stays, even with the largest text.
+        assert_eq!(list_height(12, 40., 140., 300.), 52.);
+        assert_eq!(list_height(12, 40., 200., 300.), 48.);
+    }
+}

@@ -145,6 +145,12 @@ pub(super) struct State {
     working: bool,
 }
 
+impl State {
+    pub(super) fn item_name(&self) -> Option<&str> {
+        self.item.as_ref().map(|(name, _)| name.as_str())
+    }
+}
+
 const BUSY: &str = "Answer the open question first";
 const LOADING: &str = "Folder is still loading";
 
@@ -518,6 +524,49 @@ pub(super) fn handle<V: 'static, E: InteractiveElement>(
         }
     }
     element
+}
+
+/// Tabs in different situations, for tests of everything that lists commands.
+#[cfg(test)]
+pub(super) fn samples() -> Vec<State> {
+    let ready = State {
+        folder: Some("Work".into()),
+        parent: Some("Home".into()),
+        ..State::default()
+    };
+    let kinds = [Kind::File, Kind::Folder, Kind::Package, Kind::Link];
+    let mut samples: Vec<_> = kinds
+        .into_iter()
+        .map(|kind| State {
+            item: Some(("notes".into(), kind)),
+            ..ready.clone()
+        })
+        .collect();
+    let file = samples[0].clone();
+    samples.extend([
+        State::default(),
+        ready,
+        State {
+            stale: true,
+            ..file.clone()
+        },
+        State {
+            loading: true,
+            split: true,
+            tabs: 2,
+            ..file.clone()
+        },
+        State {
+            busy: true,
+            ..file.clone()
+        },
+        State {
+            change_waits: Some("Wait for the copy to finish"),
+            size: theme::LARGEST,
+            ..file
+        },
+    ]);
+    samples
 }
 
 #[cfg(test)]

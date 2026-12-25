@@ -190,6 +190,24 @@ impl Workspace {
         self.focus(there, window, cx);
     }
 
+    /// A click keeps the window open. Menus and overlays hide a click from the
+    /// views behind them, so this listens to the window itself.
+    fn any_click(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let listen = move |_: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase.capture() {
+                    let _ = view.update(cx, |this, cx| {
+                        if std::mem::take(&mut this.closing) {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        };
+        gpui::canvas(|_, _, _| (), listen).absolute().size_0()
+    }
+
     fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
         for pane in &self.panes {
@@ -259,6 +277,10 @@ impl Workspace {
         if let Some(reason) = id.blocked(&tab.read(cx).state(cx)) {
             return tab.update(cx, |view, cx| view.refuse(id, reason, cx));
         }
+        // An overlay belongs to the tab it was opened in.
+        if !matches!(id, Id::Larger | Id::Smaller | Id::NormalSize) {
+            tab.update(cx, |view, cx| view.close_overlay(cx));
+        }
         match id {
             Id::NewTab => self.new_tab(side, window, cx),
             Id::CloseTab => self.close(side, self.panes[side].active, window, cx),
@@ -325,7 +347,7 @@ impl Workspace {
             let tab = self.panes[self.active].current().read(cx);
             let Some(command) = commands::for_key(key)
                 .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
-                .filter(|c| c.id != Id::SwitchPane || self.split)
+                .filter(|c| c.id != Id::SwitchPane || (self.split && !tab.has_overlay()))
             else {
                 return;
             };
@@ -789,7 +811,12 @@ impl Render for Workspace {
             .filter(|&side| self.split || self.active == side)
             .collect();
         let tabs = sides.iter().any(|&side| self.panes[side].tabs.len() > 1);
-        let mut body = div().flex().flex_1().min_h_0().overflow_hidden();
+        // Overlays start below the column titles.
+        let above = if tabs { 28. } else { 0. } + if self.split { 28. } else { 0. };
+        let top = px(above + look.row() + 6.);
+        let tab = self.panes[self.active].current().clone();
+        let overlay = tab.update(cx, |view, cx| view.overlay(top, window, cx));
+        let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden();
         for side in sides {
             if side == 1 && self.split {
                 body = body.child(div().flex_none().w(px(1.)).h_full().bg(rgb(look.border)));
@@ -804,11 +831,6 @@ impl Render for Workspace {
             .text_color(rgb(look.text))
             .text_size(px(13.))
             .capture_key_down(cx.listener(Self::key))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if std::mem::take(&mut this.closing) {
-                    cx.notify();
-                }
-            }))
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .map(|d| commands::handle(d, &[Scope::Window], &state, cx, Self::run))
             .on_action(cx.listener(|_, _: &menu::Minimize, window, _| {
@@ -822,8 +844,9 @@ impl Render for Workspace {
                 }
             }))
             .child(self.toolbar(window, cx))
-            .child(body)
+            .child(body.children(overlay))
             .child(self.bar(window, cx))
+            .child(self.any_click(cx))
     }
 }
 

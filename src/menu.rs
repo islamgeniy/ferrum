@@ -105,7 +105,7 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-q", Quit, Some(MENU_ONLY)),
-        // The search field handles its own editing keys. These serve dialogs.
+        // Text fields handle these keys themselves. The menu serves dialogs too.
         KeyBinding::new("cmd-x", Cut, Some(MENU_ONLY)),
         KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
         KeyBinding::new("cmd-v", Paste, Some(MENU_ONLY)),

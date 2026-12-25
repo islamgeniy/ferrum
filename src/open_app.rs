@@ -1,18 +1,30 @@
 //! Hand the selected file or package to its default macOS app.
 use super::*;
-use std::process::{Command, Stdio};
+use std::{
+    os::unix::fs::MetadataExt,
+    process::{Command, Stdio},
+};
 
 const OPENING: &str = "Opening…";
 
 // Launch Services receives one literal absolute path. No shell is involved.
-fn command(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<Command> {
+fn command(path: &Path, parent_id: Option<(u64, u64)>, inode: u64) -> io::Result<Command> {
+    let parent_id = match parent_id {
+        Some(id) => id,
+        // A search result knows its own identity, but not that of its folder.
+        None => {
+            let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let folder = folder.metadata()?;
+            (folder.dev(), folder.ino())
+        }
+    };
     quick_look::check(path, parent_id, inode)?;
     let mut cmd = Command::new("/usr/bin/open");
     cmd.arg(path).stdin(Stdio::null()).stdout(Stdio::null());
     Ok(cmd)
 }
 
-fn launch(path: &Path, parent_id: (u64, u64), inode: u64) -> io::Result<()> {
+fn launch(path: &Path, parent_id: Option<(u64, u64)>, inode: u64) -> io::Result<()> {
     let output = command(path, parent_id, inode)?.output()?;
     if output.status.success() {
         return Ok(());
@@ -61,14 +73,28 @@ impl Explorer {
             return;
         }
         let path = folder.path().join(&entry.name);
-        let id = folder.directory_id;
-        let inode = entry.inode;
+        let (id, inode) = (folder.directory_id, entry.inode);
+        self.open_item(path, Some(id), inode, cx);
+    }
+
+    /// Open an item in this folder or below it. The folder is `parent_id`, if that
+    /// is known.
+    pub(super) fn open_item(
+        &mut self,
+        path: PathBuf,
+        parent_id: Option<(u64, u64)>,
+        inode: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.browser.current().map(|b| b.directory_id) else {
+            return;
+        };
         self.error = None;
         self.notice = Some(OPENING.into());
         // macOS may verify a new app before `open` returns. Keep the tab usable.
         let worker = cx
             .background_executor()
-            .spawn(async move { launch(&path, id, inode) });
+            .spawn(async move { launch(&path, parent_id, inode) });
         cx.spawn(async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |this, cx| {
@@ -107,19 +133,26 @@ mod tests {
         let meta = root.metadata()?;
         let id = (meta.dev(), meta.ino());
         let inode = file.metadata()?.ino();
-        let cmd = command(&file, id, inode)?;
+        let cmd = command(&file, Some(id), inode)?;
+        assert!(command(&file, None, inode).is_ok());
         assert_eq!(cmd.get_program(), "/usr/bin/open");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [file.as_os_str()]);
 
         let saved = root.join("saved");
         fs::rename(&file, &saved)?;
-        assert!(command(&file, id, inode).is_err());
+        for id in [Some(id), None] {
+            assert!(command(&file, id, inode).is_err());
+        }
         fs::write(&file, "replacement")?;
-        assert!(command(&file, id, inode).is_err());
+        for id in [Some(id), None] {
+            assert!(command(&file, id, inode).is_err());
+        }
         fs::remove_file(&file)?;
         symlink(&saved, &file)?;
-        assert!(command(&file, id, inode).is_err());
-        assert!(command(&file, id, fs::symlink_metadata(&file)?.ino()).is_err());
+        for id in [Some(id), None] {
+            assert!(command(&file, id, inode).is_err());
+        }
+        assert!(command(&file, Some(id), fs::symlink_metadata(&file)?.ino()).is_err());
         fs::remove_dir_all(root)
     }
 

@@ -22,7 +22,7 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search, previews and the command palette, and during file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
+The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search, previews and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all.
 
 ## The window
 
@@ -59,21 +59,29 @@ Back and Forward rescan the folder before restoring your place. A failed scan le
 
 ## Search the current folder
 
-Press ⌘F or click the magnifying glass in the toolbar. Type part of a file or folder name. For example, `proj` finds `Project-Plan.pdf` and `my-project`. Each match shows its containing folder relative to the search root.
+Press ⌘F or click the magnifying glass in the toolbar. Search opens over the list. Type part of a file or folder name. For example, `proj` finds `Project-Plan.pdf` and `my-project`. Each match shows its folder, seen from the one you search, and its date.
 
-- Use ↑ and ↓ to select a result. Return or a double-click shows the item selected in its containing folder.
-- Press ⌘A to replace the query, ⌘V to paste or ⌘Delete to clear it. Escape returns to the previous listing and selection.
+Names that start with the text come first, then those in the nearest folder. Items with the same name start with the newest. The line under the text field always says what Return will do.
+
+- Use ↑ and ↓ to select a result. Return or a click shows the item selected in its containing folder. ⌘O opens a file or package in its default app.
+- Press ⌘A to replace the query, ⌘V to paste or ⌘Delete to clear it. Escape or a click beside the results returns to the listing and selection behind them.
 - To search dotfiles and hidden subfolders, turn on ⌘. before starting search.
 
-The first nonempty query starts a background index for that folder and its subfolders. Ferrum matches names using lowercase text. It reads directory entries and metadata, skips symlink traversal and reports folders it cannot read. The index stays in memory for this search only. Closing search or the tab discards it.
+The first nonempty query starts a background index for that folder and its subfolders. Upper and lower case make no difference, nor does the way a file name stores its accents. Ferrum reads directory entries and metadata, skips symlink traversal and reports folders it cannot read. The index stays in memory for this search only. Closing search discards it, and so does switching tabs or panes.
 
-While a query is active, Ferrum checks directory metadata about every 1.5 seconds and rescans changed folders. This also runs in a background tab. Large trees and slow disks can take longer. Clearing the query pauses updates. Regular folder listings still use ⌘R to refresh.
+While a query is active, Ferrum checks directory metadata about every 1.5 seconds and rescans changed folders. New matches go below the ones you see. If the highlighted item disappears, nothing is highlighted and Return does nothing until you pick another. Large trees and slow disks can take longer. Clearing the query pauses updates. Regular folder listings still use ⌘R to refresh.
 
-## Command palette
+## Commands
 
-While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the toolbar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
+While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the toolbar. Type part of a command, use ↑ and ↓ to choose, then press Return, or click a command. Escape or a click beside the list cancels.
 
-The list has every command. The bar says what Return will do with the current selection. A command that cannot run stays in the list with the reason, and Return leaves the palette open.
+The list has every command. The line under the text field says what Return will do with the current selection. A command that cannot run stays in the list with the reason. ↑ and ↓ skip it, and a click on it leaves the list open.
+
+⌘F and ⌘K switch between search and Commands. A command for tabs or panes closes them first.
+
+## Typing
+
+The text fields use the input methods of macOS. Accents, Japanese and other composed text work as in other apps. Search and Commands wait until a word is accepted, and Return and Escape belong to the input method until then. ⌥ with an arrow key or Delete works on words, and ⌘ on the whole line. Add Shift to select.
 
 For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input.
 
@@ -146,7 +154,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, palette, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search and Commands share `src/overlay.rs` and the text field in `src/field.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

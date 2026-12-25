@@ -1,7 +1,12 @@
 //! A search owns one in-memory index. Only the worker touches the filesystem.
-use ferrum::unfinished::Names;
+use ferrum::{
+    order,
+    unfinished::{fold, Names},
+    FileKind,
+};
 use rustix::fs::{statat, AtFlags, Dir, FileType};
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::File,
@@ -21,9 +26,11 @@ pub(super) const INTERVAL: Duration = Duration::from_millis(1500);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Hit {
     pub path: PathBuf, // relative to the opted-in folder
-    pub kind: FileType,
+    pub kind: FileKind,
     pub package: bool,
     pub inode: u64,
+    /// When its folder was last read. None if the volume does not say.
+    pub modified: Option<i64>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -37,8 +44,55 @@ struct Item {
     name: OsString,
     folded: String,
     package: bool,
-    kind: FileType,
+    kind: FileKind,
     inode: u64,
+    modified: Option<i64>,
+}
+
+/// Case and the way accents are stored make no difference.
+fn folded(name: &OsStr) -> String {
+    fold(Path::new(name)).to_string_lossy().into_owned()
+}
+
+/// Names and kinds without dates, for volumes that only describe one item at a
+/// time. Asking for every date there would take too long.
+fn plain(
+    file: &File,
+    keep: impl Fn(&OsStr) -> bool,
+    closed: &impl Fn() -> bool,
+) -> io::Result<Vec<ferrum::Item>> {
+    let mut items = Vec::new();
+    for entry in Dir::read_from(file)? {
+        if closed() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let entry = entry?;
+        let bytes = entry.file_name().to_bytes();
+        let name = OsStr::from_bytes(bytes);
+        if bytes == b"." || bytes == b".." || !keep(name) {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let stat = statat(file, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?;
+                FileType::from_raw_mode(stat.st_mode)
+            }
+            kind => kind,
+        };
+        items.push(ferrum::Item {
+            name: name.to_owned(),
+            kind: match kind {
+                FileType::Directory => FileKind::Directory,
+                FileType::Symlink => FileKind::Symlink,
+                FileType::RegularFile => FileKind::File,
+                _ => FileKind::Other,
+            },
+            inode: entry.ino(),
+            size: None,
+            modified: None,
+        });
+    }
+    Ok(items)
 }
 
 #[derive(PartialEq, Eq)]
@@ -73,39 +127,28 @@ impl Index {
         stamp: Stamp,
         closed: &impl Fn() -> bool,
     ) -> io::Result<Listing> {
-        let mut items = Vec::new();
+        let keep = |name: &OsStr| {
+            (self.hidden || !name.as_bytes().starts_with(b".")) && !stamp.unfinished.contain(name)
+        };
+        let found = match ferrum::in_open_folder(&file, parent, keep, |_| !closed())? {
+            Some(items) => items.ok_or(io::ErrorKind::Interrupted)?,
+            None => plain(&file, keep, closed)?,
+        };
+        let mut items = Vec::with_capacity(found.len());
         let mut children = Vec::new();
-        for entry in Dir::read_from(&file)? {
-            if closed() {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            let entry = entry?;
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." || (!self.hidden && bytes.starts_with(b".")) {
-                continue;
-            }
-            if stamp.unfinished.contain(OsStr::from_bytes(bytes)) {
-                continue;
-            }
-            let kind = match entry.file_type() {
-                FileType::Unknown => {
-                    let stat = statat(&file, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?;
-                    FileType::from_raw_mode(stat.st_mode)
-                }
-                kind => kind,
-            };
-            let name = OsStr::from_bytes(bytes).to_owned();
+        for item in found {
             let package =
-                kind == FileType::Directory && ferrum::packages::is_package(&parent.join(&name));
-            if kind == FileType::Directory && !package {
-                children.push(name.clone());
+                item.kind.is_dir() && ferrum::packages::is_package(&parent.join(&item.name));
+            if item.kind.is_dir() && !package {
+                children.push(item.name.clone());
             }
             items.push(Item {
                 package,
-                folded: name.to_string_lossy().to_lowercase(),
-                name,
-                kind,
-                inode: entry.ino(),
+                folded: folded(&item.name),
+                name: item.name,
+                kind: item.kind,
+                inode: item.inode,
+                modified: item.modified,
             });
         }
         items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -178,26 +221,46 @@ impl Index {
         Ok(changed)
     }
 
+    /// The best matches first: names that start with the text, then the nearest
+    /// folder. Items with the same name start with the newest.
     fn find(&self, query: &str) -> Results {
-        let needle = query.to_lowercase();
-        let mut out = Results {
-            skipped: self.skipped,
-            ..Results::default()
-        };
+        let needle = folded(OsStr::new(query));
+        let mut found = Vec::new();
+        let mut indexed = 0;
         for (parent, listing) in &self.folders {
-            out.indexed += listing.items.len();
-            for item in &listing.items {
-                if item.folded.contains(&needle) {
-                    out.hits.push(Hit {
-                        path: parent.join(&item.name),
-                        kind: item.kind,
-                        package: item.package,
-                        inode: item.inode,
-                    });
-                }
-            }
+            indexed += listing.items.len();
+            let depth = parent.components().count();
+            let matching = listing.items.iter();
+            let matching = matching.filter(|item| item.folded.contains(&needle));
+            found.extend(matching.map(|item| (parent, depth, item)));
         }
-        out
+        let names: Vec<_> = found
+            .iter()
+            .map(|(.., item)| item.name.as_os_str())
+            .collect();
+        let places = order::places(&names);
+        let mut rows: Vec<_> = (0..found.len()).collect();
+        // Folders are in the order of their paths, which decides the rest.
+        rows.sort_by_key(|&row| {
+            let (_, depth, item) = found[row];
+            let inside = !item.folded.starts_with(&needle);
+            (inside, depth, places[row], Reverse(item.modified))
+        });
+        let hits = rows.into_iter().map(|row| {
+            let (parent, _, item) = found[row];
+            Hit {
+                path: parent.join(&item.name),
+                kind: item.kind,
+                package: item.package,
+                inode: item.inode,
+                modified: item.modified,
+            }
+        });
+        Results {
+            hits: hits.collect(),
+            indexed,
+            skipped: self.skipped,
+        }
     }
 }
 
@@ -331,13 +394,88 @@ mod tests {
         assert!(!index.refresh(&|| false)?);
         let found = index.find("ОЕкТ");
         assert_eq!(found.hits.len(), 2);
-        assert_eq!(found.hits[0].path, Path::new("one/Проект 42.txt"));
-        assert_eq!(found.hits[1].path, Path::new("two/Проект 42.txt"));
-        assert_eq!(index.find("alias").hits[0].kind, FileType::Symlink);
+        // The same name in both folders. The newer file is first.
+        assert_eq!(found.hits[0].path, Path::new("two/Проект 42.txt"));
+        assert_eq!(found.hits[1].path, Path::new("one/Проект 42.txt"));
+        assert_eq!(index.find("alias").hits[0].kind, FileKind::Symlink);
         assert_eq!(index.find("one").hits.len(), 1);
         let mut all = root.index(true)?;
         all.refresh(&|| false)?;
         assert_eq!(all.find("проект").hits.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn the_best_matches_come_first() -> io::Result<()> {
+        let root = Fixture::new("rank")?;
+        let day = Duration::from_secs(86_400);
+        for folder in ["deep/er", "new", "old"] {
+            fs::create_dir_all(root.0.join(folder))?;
+        }
+        for (path, days) in [
+            ("deep/er/note.txt", 9),
+            ("my note.txt", 9),
+            ("note 10.txt", 1),
+            ("note 2.txt", 1),
+            ("old/note.txt", 2),
+            ("new/note.txt", 5),
+            ("new/a note.txt", 9),
+        ] {
+            let file = File::create(root.0.join(path))?;
+            file.set_modified(std::time::UNIX_EPOCH + day * days)?;
+        }
+        let mut index = root.index(false)?;
+        index.refresh(&|| false)?;
+        let found = index.find("NOTE").hits;
+        let paths: Vec<_> = found.iter().map(|hit| hit.path.to_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            [
+                "note 2.txt",
+                "note 10.txt",
+                "new/note.txt",
+                "old/note.txt",
+                "deep/er/note.txt",
+                "my note.txt",
+                "new/a note.txt",
+            ]
+        );
+        assert_eq!(found[2].modified, Some(5 * 86_400 * 1_000_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn accents_and_kana_match_however_they_are_stored() -> io::Result<()> {
+        let root = Fixture::new("accents")?;
+        for name in ["Cafe\u{301} menu", "Résumé", "か\u{3099}くせい", "東京.txt"] {
+            fs::write(root.0.join(name), "")?;
+        }
+        let mut index = root.index(false)?;
+        index.refresh(&|| false)?;
+        for query in ["CAFÉ", "re\u{301}sume\u{301}", "がく", "東京"] {
+            assert_eq!(index.find(query).hits.len(), 1, "{query}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_ways_of_reading_find_the_same_items() -> io::Result<()> {
+        let root = Fixture::new("plain")?;
+        fs::create_dir(root.0.join("folder"))?;
+        fs::write(root.0.join("file"), "")?;
+        fs::write(root.0.join(".hidden"), "")?;
+        symlink("file", root.0.join("link"))?;
+        let shown = |name: &OsStr| !name.as_bytes().starts_with(b".");
+        let sorted = |mut items: Vec<ferrum::Item>| {
+            items.sort_by(|a, b| a.name.cmp(&b.name));
+            let items = items.into_iter();
+            items.map(|i| (i.name, i.kind, i.inode)).collect::<Vec<_>>()
+        };
+        let slow = plain(&File::open(&root.0)?, shown, &|| false)?;
+        let quick = ferrum::in_open_folder(&File::open(&root.0)?, &root.0, shown, |_| true)?;
+        let slow = sorted(slow);
+        assert_eq!(slow.len(), 3);
+        assert_eq!(slow, sorted(quick.unwrap().unwrap()));
         Ok(())
     }
 
