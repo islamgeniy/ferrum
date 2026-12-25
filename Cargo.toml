@@ -19,6 +19,10 @@ name = "ferrum-gui"
 path = "src/bin/ferrum-gui.rs"
 required-features = ["gui"]
 
+# Already part of GPUI. Tests draw the icons with it.
+[dev-dependencies]
+resvg = { version = "0.45", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = "0.3"
 objc2 = "0.6"

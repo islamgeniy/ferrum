@@ -75,6 +75,9 @@ commands! {
     Recover     Folder "Nearest Available Parent" ["cmd-shift-up"]         "find recover"
     Hidden      Folder "Toggle Hidden Files"      ["cmd-."]                "dotfiles show hide"
     Git         Folder "Toggle Git Status"        ["cmd-g"]                "branch changes"
+    Larger      Window "Larger Text"              ["cmd-+", "cmd-="]       "zoom in bigger size"
+    Smaller     Window "Smaller Text"             ["cmd--"]                "zoom out size"
+    NormalSize  Window "Default Text Size"        ["cmd-0"]                "zoom reset"
     Commands    Folder "Commands…"                ["cmd-k", "cmd-shift-p"] ""
     Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
     SwitchPane  Window "Switch Pane"              ["tab", "shift-tab"]     "other focus"
@@ -94,6 +97,16 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::Folder => "Folder",
+            Self::Package => "Package",
+            Self::Link => "Link",
+            Self::Other => "Other",
+        }
+    }
+
     pub(super) fn of(entry: &Entry) -> Self {
         if entry.package {
             Self::Package
@@ -126,6 +139,8 @@ pub(super) struct State {
     git: bool,
     split: bool,
     tabs: usize,
+    /// Step of the text size. The default is 0.
+    size: usize,
 }
 
 const BUSY: &str = "Another operation is still running";
@@ -159,6 +174,10 @@ impl Id {
             NewTab | Split => return None,
             SwitchPane => return (!state.split).then_some("Open two panes first"),
             NextTab | PreviousTab => return (state.tabs < 2).then_some("This pane has one tab"),
+            Larger => return (state.size == theme::LARGEST).then_some("Text is at its largest"),
+            Smaller | NormalSize => {
+                return (state.size == 0).then_some("Text is at its default size")
+            }
             _ if state.busy => return Some(BUSY),
             CloseTab => return None,
             // These work without a listing, to get away from a missing folder.
@@ -233,6 +252,9 @@ impl Id {
             Hidden => "Show names that start with a dot".into(),
             Git if state.git => "Hide Git status".into(),
             Git => format!("Show Git status for {folder}"),
+            Larger => "Make text and rows larger".into(),
+            Smaller => "Make text and rows smaller".into(),
+            NormalSize => "Return to the default text size".into(),
             Commands => "List every command".into(),
             Split if state.split => "Show one pane".into(),
             Split => "Show a second pane beside this one".into(),
@@ -294,6 +316,7 @@ fn symbols(key: &str) -> String {
         "left" => "←".into(),
         "right" => "→".into(),
         "space" => "Space".into(),
+        "-" => "−".into(),
         other => other.to_uppercase(),
     }
 }
@@ -307,12 +330,12 @@ pub(super) fn for_key(key: &Keystroke) -> Option<&'static Command> {
     })
 }
 
-fn folder_name(path: &Path) -> String {
+pub(super) fn folder_name(path: &Path) -> String {
     display(path.file_name().unwrap_or(path.as_os_str()))
 }
 
 impl Explorer {
-    pub(super) fn state(&self) -> State {
+    pub(super) fn state(&self, cx: &App) -> State {
         let folder = self.browser.current();
         let visit = |direction| self.history.folder(direction).map(folder_name);
         State {
@@ -331,6 +354,15 @@ impl Explorer {
             git: self.git.is_some(),
             split: self.split,
             tabs: self.tabs,
+            size: theme::look(cx).step,
+        }
+    }
+
+    /// The state for buttons on screen. They ignore a folder that loads quickly.
+    pub(super) fn steady_state(&self, cx: &App) -> State {
+        State {
+            loading: self.slow,
+            ..self.state(cx)
         }
     }
 
@@ -345,7 +377,7 @@ impl Explorer {
     /// Run a command from the menu bar, ⌘K, a key, a right-click menu or a button.
     pub(super) fn run(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item_menu(cx);
-        if let Some(reason) = id.blocked(&self.state()) {
+        if let Some(reason) = id.blocked(&self.state(cx)) {
             return self.refuse(id, reason, cx);
         }
         if id.command().scope == Scope::Window {
@@ -382,7 +414,10 @@ impl Explorer {
             | Id::NewTab
             | Id::CloseTab
             | Id::NextTab
-            | Id::PreviousTab => unreachable!("the workspace runs window commands"),
+            | Id::PreviousTab
+            | Id::Larger
+            | Id::Smaller
+            | Id::NormalSize => unreachable!("the workspace runs window commands"),
         }
         cx.notify();
     }
@@ -506,6 +541,7 @@ mod tests {
             State {
                 hidden: true,
                 git: true,
+                size: 2,
                 ..base
             },
         ]);
@@ -565,7 +601,7 @@ mod tests {
         // A running operation keeps its tab open and leaves other tabs usable.
         assert_eq!(
             available(&State { busy: true, ..base }),
-            [Split, SwitchPane, NewTab, NextTab, PreviousTab]
+            [Larger, Split, SwitchPane, NewTab, NextTab, PreviousTab]
         );
     }
 

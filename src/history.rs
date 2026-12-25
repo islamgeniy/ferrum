@@ -105,12 +105,15 @@ impl History {
         }
     }
 
-    pub(super) fn folder(&self, direction: Direction) -> Option<&Path> {
-        self.target(direction).map(|visit| visit.path.as_path())
+    /// Rows changed height. Saved scroll positions must still show the same rows.
+    pub(super) fn rescale(&mut self, ratio: f32) {
+        for visit in self.back.iter_mut().chain(&mut self.forward) {
+            visit.offset.y *= ratio;
+        }
     }
 
-    pub(super) fn can(&self, direction: Direction) -> bool {
-        self.target(direction).is_some()
+    pub(super) fn folder(&self, direction: Direction) -> Option<&Path> {
+        self.target(direction).map(|visit| visit.path.as_path())
     }
 
     pub(super) fn request(
@@ -265,7 +268,7 @@ mod tests {
         accept(&mut history, &mut browser, 0)?;
         browser.request("h")?;
         accept(&mut history, &mut browser, 0)?;
-        assert!(!history.can(Back));
+        assert!(!history.folder(Back).is_some());
         let offset = point(px(0.), px(-47.5));
         scroll.0.borrow().base_handle.set_offset(offset);
         browser.request("1")?;
@@ -276,7 +279,7 @@ mod tests {
         scroll.0.borrow().base_handle.set_offset(Point::default());
         scroll.scroll_to_item(0, ScrollStrategy::Top);
         history.request(Back, &mut browser)?;
-        assert!(!history.can(Forward));
+        assert!(!history.folder(Forward).is_some());
         assert_eq!(accept(&mut history, &mut browser, 0)?, Some(3));
         assert!(browser.current().unwrap().hidden());
         assert_eq!(scroll.0.borrow().base_handle.offset(), offset);
@@ -286,8 +289,8 @@ mod tests {
         symlink("other", &child)?;
         history.request(Forward, &mut browser)?;
         assert!(accept(&mut history, &mut browser, 3).is_err());
-        assert!(history.can(Forward));
-        assert!(!history.can(Back));
+        assert!(history.folder(Forward).is_some());
+        assert!(!history.folder(Back).is_some());
         fs::remove_file(&child)?;
         fs::rename(root.0.join("saved"), &child)?;
         history.request(Forward, &mut browser)?;
@@ -302,11 +305,11 @@ mod tests {
         browser.request("r")?;
         history.cancel_pending();
         accept(&mut history, &mut browser, 3)?;
-        assert!(history.can(Forward));
+        assert!(history.folder(Forward).is_some());
         browser.request("2")?;
         accept(&mut history, &mut browser, 3)?;
-        assert!(!history.can(Forward));
-        assert!(history.can(Back));
+        assert!(!history.folder(Forward).is_some());
+        assert!(history.folder(Back).is_some());
         Ok(())
     }
 }

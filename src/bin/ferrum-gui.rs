@@ -1,7 +1,7 @@
 use ferrum::{BackgroundBrowser, Browser, Entry};
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ScrollStrategy,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use std::{
@@ -14,6 +14,8 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../bar.rs"]
+mod bar;
 #[path = "../commands.rs"]
 mod commands;
 use commands::{Id, Scope};
@@ -26,6 +28,9 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../icons.rs"]
+mod icons;
+use icons::{icon, Icon};
 #[path = "../item_menu.rs"]
 mod item_menu;
 #[path = "../menu.rs"]
@@ -44,21 +49,20 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../theme.rs"]
+mod theme;
+use theme::look;
+#[path = "../toolbar.rs"]
+mod toolbar;
+use toolbar::button;
 #[path = "../trash_dialog.rs"]
 mod trash_dialog;
 #[path = "../workspace.rs"]
 mod workspace;
 use history::{Direction, History};
 
-const PAPER: u32 = 0xffffff;
-const PANEL: u32 = 0xf5f6fa;
-const INK: u32 = 0x202334;
-const MUTED: u32 = 0x53596c;
-const INDIGO: u32 = 0x4147bf;
-const DANGER: u32 = 0xa92f34;
-
-/// Row height in points.
-const ROW: f32 = 34.;
+/// How long a folder may load before the window mentions it.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(150);
 
 struct Explorer {
     quick_look_active: bool,
@@ -78,6 +82,9 @@ struct Explorer {
     scroll: UniformListScrollHandle,
     selected: usize,
     loading: bool,
+    /// Set once a folder takes long enough to load that it is worth saying so.
+    slow: bool,
+    _slow_timer: Option<gpui::Task<()>>,
     busy: bool,
     reveal: Option<PathBuf>,
     notice: Option<String>,
@@ -161,6 +168,8 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             selected: 0,
             loading: true,
+            slow: false,
+            _slow_timer: None,
             busy: false,
             reveal: None,
             notice: None,
@@ -181,6 +190,8 @@ impl Explorer {
             return;
         };
         self.loading = false;
+        self.slow = false;
+        self._slow_timer = None;
         // The menu was opened for a row that may have moved.
         self.item_menu = None;
         let reveal = self.reveal.take();
@@ -288,6 +299,21 @@ impl Explorer {
         }
     }
 
+    /// Most folders open at once. Only a slow one changes the toolbar and bar.
+    fn start_loading(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        if self.slow || self._slow_timer.is_some() {
+            return;
+        }
+        self._slow_timer = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = view.update(cx, |this, cx| {
+                this.slow = this.loading;
+                cx.notify();
+            });
+        }));
+    }
+
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -299,7 +325,7 @@ impl Explorer {
                 if !travel {
                     self.history.cancel_pending();
                 }
-                self.loading = true;
+                self.start_loading(cx);
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -418,39 +444,65 @@ impl Explorer {
         index: usize,
         entry: &Entry,
         focused: bool,
+        wide: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        const GAP: Pixels = px(7.);
+        let look = look(cx);
+        let git = self
+            .git
+            .as_ref()
+            .and_then(|git| git.label(&entry.name, &look));
+        // Everything beside the name: margins, padding, borders and columns.
+        let mut taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + px(1.);
+        if wide {
+            taken += GAP + look.wide(92.);
+        }
+        if let Some((label, _)) = git {
+            let size = look.columns();
+            taken += GAP + toolbar::width(label, size, FontWeight::SEMIBOLD, window);
+        }
+        let name = toolbar::fit(
+            &display(&entry.name),
+            self.list_width(window) - taken,
+            look.names(),
+            FontWeight::NORMAL,
+            window,
+        );
+        let kind = commands::Kind::of(entry);
         let selected = self.selected == index;
-        let folder = entry.kind.is_dir();
-        let kind = match commands::Kind::of(entry) {
-            commands::Kind::Package => "Package",
-            commands::Kind::Folder => "Folder",
-            commands::Kind::Link => "Link",
-            commands::Kind::File => "File",
-            commands::Kind::Other => "Other",
-        };
-        let icon = if selected && focused {
-            PAPER
-        } else if folder {
-            INDIGO
+        let (active, idle) = (selected && focused, selected && !focused);
+        let shape = icons::for_entry(kind, &entry.name);
+        let color = if active {
+            look.sel_text
+        } else if shape == Icon::Folder {
+            look.folder
         } else {
-            MUTED
+            look.text2
         };
+        let columns = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
             .map(|d| self.draggable(d, entry, cx))
             .w_full()
-            .h(px(ROW))
-            .px_3()
+            .h(px(look.row()))
+            .px(px(7.))
             .flex()
             .items_center()
-            .gap_3()
-            .rounded_md()
-            .when(selected && focused, |row| {
-                row.bg(rgb(INDIGO)).text_color(rgb(PAPER))
+            .gap(GAP)
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgb(match selected {
+                true if focused => look.sel,
+                true => look.off_border,
+                false => look.list,
+            }))
+            .text_color(rgb(look.text))
+            .when(active, |d| {
+                d.bg(rgb(look.sel)).text_color(rgb(look.sel_text))
             })
-            .when(selected && !focused, |row| row.bg(rgb(0xe6e8f1)))
-            .when(!selected, |row| row.hover(|s| s.bg(rgb(PANEL))))
+            .when(idle, |d| d.bg(rgb(look.off)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if this.busy {
                     return;
@@ -472,55 +524,111 @@ impl Explorer {
                     cx.stop_propagation();
                 }),
             )
-            .child(
-                div()
-                    .w(px(18.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .when(folder, |d| {
-                        d.child(div().bg(rgb(icon)).w(px(8.)).h(px(3.)).rounded_sm())
-                    })
-                    .child(
-                        div()
-                            .rounded_sm()
-                            .when(folder, |d| d.bg(rgb(icon)).h(px(11.)))
-                            .when(!folder, |d| {
-                                d.w(px(13.)).h(px(16.)).border_1().border_color(rgb(icon))
-                            }),
-                    ),
-            )
+            .child(icon(shape, look.icon(), color))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(display(&entry.name)),
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(name),
             )
-            .when_some(
-                self.git.as_ref().and_then(|git| git.label(&entry.name)),
-                |d, (label, color)| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if selected && focused { PAPER } else { color }))
-                            .child(label),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .w(px(if self.split && !entry.package {
-                        48.
-                    } else {
-                        80.
-                    }))
-                    .text_size(px(13.))
-                    .when(!selected, |d| d.text_color(rgb(MUTED)))
-                    .child(kind),
-            )
+            .when_some(git, |d, (label, color)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(look.columns())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if active { look.sel_text } else { color }))
+                        .child(label),
+                )
+            })
+            .when(wide, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(look.wide(92.))
+                        .pl_3()
+                        .text_size(look.columns())
+                        .text_color(rgb(columns))
+                        .child(kind.label()),
+                )
+            })
+    }
+
+    /// The width of this pane's list.
+    fn list_width(&self, window: &Window) -> Pixels {
+        window.viewport_size().width / if self.split { 2. } else { 1. }
+    }
+
+    /// Search, a preview or ⌘K covers the list.
+    fn covered(&self) -> Option<Id> {
+        if self.palette.is_some() {
+            Some(Id::Commands)
+        } else if self.preview.is_some() {
+            Some(Id::Preview)
+        } else {
+            self.search.as_ref().map(|_| Id::Search)
+        }
+    }
+
+    fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.search = None;
+        self.close_preview(window, cx);
+    }
+
+    /// Run a command from the toolbar or the bar, which stay on screen while a
+    /// view covers the list. The button of that view closes it.
+    fn click(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.covered();
+        self.uncover(window, cx);
+        if covered != Some(id) {
+            self.run(id, window, cx);
+        }
+    }
+
+    /// Everything the bar may say about this tab.
+    fn facts(&self, window: &Window, cx: &App) -> bar::Facts {
+        let folder = self.browser.current();
+        let mut flags = Vec::new();
+        if folder.is_some_and(Browser::hidden) {
+            flags.push("Hidden files shown".to_owned());
+        }
+        flags.extend(self.git.as_ref().map(git_status::Snapshot::summary));
+        let narrow = self.list_width(window) < look(cx).wide(440.);
+        bar::Facts {
+            error: self.error.clone(),
+            cover: match (&self.palette, &self.preview, &self.search) {
+                (Some(palette), ..) => Some(palette.words(&self.state(cx))),
+                (_, Some(preview), _) => Some(preview.info()),
+                (.., Some(search)) => Some(search.status(self.loading)),
+                _ => None,
+            },
+            loading: self.slow || (self.loading && folder.is_none()),
+            listed: folder.is_some(),
+            stale: self.browser.stale(),
+            notice: self.notice.clone(),
+            count: folder.map_or(0, |b| b.entries().len()),
+            flags,
+            item: folder
+                .filter(|_| narrow)
+                .and_then(|b| b.entries().get(self.selected))
+                .map(|e| display(&e.name)),
+        }
+    }
+
+    /// Rows changed height. Keep the same rows on screen, here and in history.
+    fn rescale(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        self.history.rescale(ratio);
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let offset = list.offset();
+        list.set_offset(gpui::point(offset.x, offset.y * ratio));
+        self.item_menu = None;
+        // The next file action must not aim at a row that is out of view.
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Center);
+        cx.notify();
     }
 }
 
@@ -530,7 +638,7 @@ impl Render for Explorer {
             return palette.render(self, cx).into_any_element();
         }
         if let Some(preview) = &self.preview {
-            return preview.render(self, cx).into_any_element();
+            return preview.render(self, window, cx).into_any_element();
         }
         if let Some(search) = &self.search {
             return self.search_view(search, window, cx).into_any_element();
@@ -540,95 +648,11 @@ impl Render for Explorer {
         if count > 0 && benchmark::frame(window, &self.scroll, count) {
             self.act(Action::Refresh, cx);
         }
-        let compact = self.split || window.viewport_size().width < px(630.);
-        let state = self.state();
+        let look = look(cx);
+        let state = self.state(cx);
         let browser = self.browser.current();
-        let path = self.path();
         let hidden = browser.is_some_and(Browser::hidden);
-        let mut crumbs = div()
-            .flex_1()
-            .min_w(px(0.))
-            .overflow_hidden()
-            .flex()
-            .items_center();
-        let ancestors: Vec<_> = path.ancestors().take(if compact { 2 } else { 5 }).collect();
-        for (level, ancestor) in ancestors.into_iter().enumerate().rev() {
-            let name = display(ancestor.file_name().unwrap_or(ancestor.as_os_str()));
-            let target = ancestor.to_owned();
-            crumbs = crumbs
-                .child(
-                    div()
-                        .id(("crumb", level))
-                        .child(name)
-                        .truncate()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .when(level == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .when(level > 0 && browser.is_some(), |d| {
-                            d.cursor_pointer()
-                                .text_color(rgb(MUTED))
-                                .hover(|s| s.bg(rgb(PAPER)).text_color(rgb(INDIGO)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.act(Action::Jump(target.clone()), cx)
-                                }))
-                        }),
-                )
-                .when(level > 0, |d| d.child("›"));
-        }
-
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .h(px(50.))
-            .flex_none()
-            .bg(rgb(PANEL))
-            .child(
-                button("back", "←")
-                    .when(!self.history.can(Direction::Back), |d| d.opacity(0.35))
-                    .when(self.history.can(Direction::Back), |d| {
-                        d.on_click(Self::press(Id::Back, cx))
-                    }),
-            )
-            .child(
-                button("forward", "→")
-                    .when(!self.history.can(Direction::Forward), |d| d.opacity(0.35))
-                    .when(self.history.can(Direction::Forward), |d| {
-                        d.on_click(Self::press(Id::Forward, cx))
-                    }),
-            )
-            .child(button("up", "↑").on_click(Self::press(Id::Up, cx)))
-            .child(crumbs)
-            .when(browser.is_some(), |d| {
-                d.child(
-                    button("search", if compact { "Find" } else { "Search  ⌘F" })
-                        .on_click(Self::press(Id::Search, cx)),
-                )
-                .child(
-                    button("hidden", if compact { "⌘." } else { "Hidden  ⌘." })
-                        .when(hidden, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
-                        .on_click(Self::press(Id::Hidden, cx)),
-                )
-            })
-            .child(
-                button("reload", if compact { "↻" } else { "Reload  ⌘R" })
-                    .on_click(Self::press(Id::Reload, cx)),
-            );
-        let status = if self.busy {
-            "Working…".into()
-        } else if self.loading {
-            "Reading folder…".into()
-        } else if let Some(notice) = &self.notice {
-            notice.clone()
-        } else if browser.is_none() {
-            "Use ↑ to go up or reload to retry".into()
-        } else if count == 1 {
-            "1 item".into()
-        } else {
-            format!("{count} items")
-        };
+        let wide = self.list_width(window) >= look.wide(380.);
         div()
             .size_full()
             .flex()
@@ -644,177 +668,56 @@ impl Render for Explorer {
             .when_some(self.item_menu.as_ref(), |d, menu| {
                 d.child(self.item_menu_view(menu, &state, cx))
             })
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
-            .text_size(px(15.))
-            .child(toolbar)
-            .when(browser.is_some(), |d| {
-                d.child(self.edit_bar(compact, &state, cx))
-            })
-            .when_some(self.git.as_ref(), |d, git| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .h(px(30.))
-                        .px_3()
-                        .gap_2()
-                        .bg(rgb(PANEL))
-                        .text_size(px(13.))
-                        .text_color(rgb(MUTED))
-                        .child(div().flex_1().min_w_0().truncate().child(git.summary()))
-                        .child(button("hide-git", "Hide").on_click(Self::press(Id::Git, cx))),
-                )
-            })
-            .when(self.browser.stale() && !self.loading, |d| {
-                d.child(
-                    div()
-                        .px_4()
-                        .py_1()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .bg(rgb(PANEL))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(13.))
-                                .child(if browser.is_some() {
-                                    "Listing out of date. Reload to enable edits."
-                                } else {
-                                    "Reload or go to an available folder."
-                                }),
-                        )
-                        .child(
-                            button("recover-parent", "Find parent")
-                                .text_color(rgb(INDIGO))
-                                .on_click(Self::press(Id::Recover, cx)),
-                        ),
-                )
-            })
-            .when_some(self.error.clone(), |d, error| {
-                d.child(div().px_4().py_2().text_color(rgb(DANGER)).child(error))
-            })
-            .when(count == 0, |d| {
-                d.child(
-                    self.folder_menu(div(), cx)
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(MUTED))
-                        .child(if self.loading {
-                            "Reading folder…"
-                        } else if browser.is_none() {
-                            "Folder unavailable"
-                        } else if hidden {
-                            "Empty folder"
-                        } else {
-                            "No visible items"
-                        }),
-                )
+            .bg(rgb(look.list))
+            .text_color(rgb(look.text))
+            .text_size(look.names())
+            .when(count == 0 && !self.loading, |d| {
+                d.child(if browser.is_none() {
+                    toolbar::empty("Folder unavailable", "", look).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                button("reload", "Reload", look)
+                                    .on_click(Self::press(Id::Reload, cx)),
+                            )
+                            .child(
+                                button("recover", "Find parent", look)
+                                    .on_click(Self::press(Id::Recover, cx)),
+                            ),
+                    )
+                } else if hidden {
+                    self.folder_menu(toolbar::empty("Empty folder", "", look), cx)
+                } else {
+                    let note = "Press ⌘. to show hidden files.";
+                    self.folder_menu(toolbar::empty("No visible items", note, look), cx)
+                })
             })
             .when(count > 0, |d| {
                 d.child(
-                    self.folder_menu(div(), cx)
-                        .px_2()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
-                        .child(
-                            uniform_list(
-                                "files",
-                                count,
-                                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
-                                    #[cfg(feature = "benchmark")]
-                                    if !range.is_empty() {
-                                        benchmark::row();
-                                    }
-                                    let focused = this.focus.is_focused(window);
-                                    let entries = this.browser.current().unwrap().entries();
-                                    range
-                                        .map(|i| this.row(i, &entries[i], focused, cx))
-                                        .collect::<Vec<_>>()
-                                }),
-                            )
-                            .track_scroll(self.scroll.clone())
-                            .size_full(),
-                        ),
+                    self.folder_menu(palette::rows(), cx).child(
+                        uniform_list(
+                            "files",
+                            count,
+                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                                #[cfg(feature = "benchmark")]
+                                if !range.is_empty() {
+                                    benchmark::row();
+                                }
+                                let focused = this.focus.is_focused(window);
+                                let entries = this.browser.current().unwrap().entries();
+                                range
+                                    .map(|i| this.row(i, &entries[i], focused, wide, window, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(self.scroll.clone())
+                        .size_full(),
+                    ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_between()
-                    .items_center()
-                    .bg(rgb(PANEL))
-                    .text_color(rgb(MUTED))
-                    .h(px(34.))
-                    .px_4()
-                    .text_size(px(13.))
-                    .child(div().min_w_0().truncate().child(status))
-                    .when(browser.is_some(), |d| {
-                        d.child(
-                            button("git", if compact { "Git" } else { "Git  ⌘G" })
-                                .when(self.git.is_some(), |b| {
-                                    b.bg(rgb(INDIGO)).text_color(rgb(PAPER))
-                                })
-                                .on_click(Self::press(Id::Git, cx)),
-                        )
-                    })
-                    .when(self.package_selected(), |d| {
-                        d.child(
-                            button(
-                                "contents",
-                                if compact {
-                                    "Contents"
-                                } else {
-                                    "Show contents  ⇧⌘O"
-                                },
-                            )
-                            .on_click(Self::press(Id::Contents, cx)),
-                        )
-                    })
-                    .when(self.can_open(), |d| {
-                        d.child(
-                            button("open", if compact { "Open" } else { "Open  ⌘O" })
-                                .on_click(Self::press(Id::Open, cx)),
-                        )
-                    })
-                    .when(self.can_preview(), |d| {
-                        d.child(
-                            button("preview", "Preview  Space")
-                                .on_click(Self::press(Id::Preview, cx)),
-                        )
-                    })
-                    .when(browser.is_some(), |d| {
-                        d.when(!compact && !self.can_open(), |d| {
-                            d.child("↩ Open     ⌘↑ Parent")
-                        })
-                        .child(
-                            button("show-commands", if compact { "⌘K" } else { "Commands  ⌘K" })
-                                .on_click(Self::press(Id::Commands, cx)),
-                        )
-                    }),
-            )
             .into_any_element()
     }
-}
-
-fn button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .rounded_md()
-        .px_2()
-        .py_1()
-        .text_size(px(13.))
-        .flex_none()
-        .hover(|s| s.bg(rgb(PAPER)).text_color(rgb(INDIGO)))
-        .active(|s| s.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
-        .child(text)
 }
 
 /// Finder starts apps in `/`. Prefer the home folder unless a path was given.
@@ -837,25 +740,28 @@ fn main() {
         std::env::current_dir().ok(),
         std::env::home_dir(),
     );
-    Application::new().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        menu::install(cx);
-        let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |window, cx| {
-                window.set_window_title("Ferrum");
-                cx.new(|cx| workspace::Workspace::new(initial, window, cx))
-            },
-        )
-        .expect("Cannot open Ferrum window");
-        #[cfg(feature = "benchmark")]
-        benchmark::watch(cx);
-        cx.activate(true);
-    });
+    Application::new()
+        .with_assets(icons::Icons)
+        .run(move |cx: &mut App| {
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            menu::install(cx);
+            let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(480.), px(320.))),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    theme::set_appearance(window.appearance(), cx);
+                    cx.new(|cx| workspace::Workspace::new(initial, window, cx))
+                },
+            )
+            .expect("Cannot open Ferrum window");
+            #[cfg(feature = "benchmark")]
+            benchmark::watch(cx);
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]

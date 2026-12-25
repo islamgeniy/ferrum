@@ -96,14 +96,14 @@ impl Explorer {
         // scroll position. It may be scrolled out of view.
         let list = self.scroll.0.borrow().base_handle.clone();
         let bounds = list.bounds();
-        let below = px(ROW * (self.selected + 1) as f32) + list.offset().y;
+        let below = px(look(cx).row() * (self.selected + 1) as f32) + list.offset().y;
         let at = bounds.origin + point(px(40.), below.clamp(px(0.), bounds.size.height));
         self.open_item_menu(at, ITEM, cx);
         self.step_item_menu(true, cx);
     }
 
     fn step_item_menu(&mut self, down: bool, cx: &mut Context<Self>) {
-        let state = self.state();
+        let state = self.state(cx);
         if let Some(menu) = &mut self.item_menu {
             menu.selected = step(menu.groups, menu.selected, down, &state);
             cx.notify();
@@ -135,6 +135,7 @@ impl Explorer {
         state: &State,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let look = look(cx);
         let mut list = div()
             .id("item-menu")
             .occlude()
@@ -142,11 +143,11 @@ impl Explorer {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0xc6ccdb))
-            .bg(rgb(PAPER))
+            .border_color(rgb(look.border))
+            .bg(rgb(look.overlay))
             .shadow_lg()
             .text_size(px(13.))
-            .text_color(rgb(INK))
+            .text_color(rgb(look.text))
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.close_item_menu(cx);
                 // This click only closes the menu. A right-click opens the next.
@@ -156,7 +157,7 @@ impl Explorer {
             }));
         for (i, group) in menu.groups.iter().enumerate() {
             if i > 0 {
-                list = list.child(div().h(px(1.)).my_1().mx_2().bg(rgb(0xe0e2ec)));
+                list = list.child(div().h(px(1.)).my_1().mx_2().bg(rgb(look.separator)));
             }
             for &id in *group {
                 let command = id.command();
@@ -173,8 +174,10 @@ impl Explorer {
                         .items_center()
                         .justify_between()
                         .rounded_md()
-                        .when(reason.is_some(), |d| d.text_color(rgb(MUTED)))
-                        .when(selected, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
+                        .when(reason.is_some(), |d| d.text_color(rgb(look.text2)))
+                        .when(selected, |d| {
+                            d.bg(rgb(look.sel)).text_color(rgb(look.sel_text))
+                        })
                         .child(div().flex_none().child(command.title))
                         .child(
                             div()

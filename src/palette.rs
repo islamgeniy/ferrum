@@ -1,7 +1,9 @@
 use super::{
-    commands::{Command, ALL},
+    commands::{Command, State, ALL},
+    theme::Look,
     *,
 };
+use gpui::Div;
 use std::{
     os::unix::fs::MetadataExt,
     process::{self, Stdio},
@@ -92,7 +94,7 @@ impl Explorer {
     /// Close ⌘K and run the command. One that cannot run leaves it open, where
     /// the last line gives the reason.
     fn choose(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if id.blocked(&self.state()).is_none() {
+        if id.blocked(&self.state(cx)).is_none() {
             self.palette = None;
             self.run(id, window, cx);
         }
@@ -159,23 +161,63 @@ impl Explorer {
 }
 
 impl Palette {
-    pub(super) fn render(&self, view: &Explorer, cx: &mut Context<Explorer>) -> impl IntoElement {
-        let items = matches(&self.query);
-        let state = view.state();
-        let selected = self.selected;
-        let words = items.get(selected).map_or_else(
-            || "Try another word".into(),
-            |command| match command.id.blocked(&state) {
+    /// What Return will do, or why it cannot.
+    pub(super) fn words(&self, state: &State) -> String {
+        matches(&self.query).get(self.selected).map_or_else(
+            || "No matching commands. Try another word.".into(),
+            |command| match command.id.blocked(state) {
                 Some(reason) => command.id.refusal(reason),
-                None => format!("↩  {}", command.id.says(&state)),
+                None => format!("↩  {}", command.id.says(state)),
             },
-        );
-        let name = display(view.path().as_os_str());
-        let field = if self.query.is_empty() {
-            "Type a command…".into()
-        } else {
-            self.query.clone()
-        };
+        )
+    }
+
+    pub(super) fn render(&self, view: &Explorer, cx: &mut Context<Explorer>) -> impl IntoElement {
+        let look = look(cx);
+        let items = matches(&self.query);
+        let state = view.state(cx);
+        let selected = self.selected;
+        let count = items.len();
+        let list =
+            uniform_list(
+                "commands",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                    let focused = this.focus.is_focused(window);
+                    range
+                        .map(|i| {
+                            let command = items[i];
+                            let id = command.id;
+                            let reason = id.blocked(&state);
+                            let on = selected == i;
+                            div()
+                                .id(("command", i))
+                                .h(px(look.row() + 4.))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .px_2()
+                                .rounded(px(5.))
+                                .when(reason.is_some(), |d| d.text_color(rgb(look.text2)))
+                                .when(on && focused, |d| {
+                                    d.bg(rgb(look.sel)).text_color(rgb(look.sel_text))
+                                })
+                                .when(on && !focused, |d| d.bg(rgb(look.off)))
+                                .child(command.title)
+                                .child(
+                                    div().min_w_0().truncate().text_size(look.columns()).child(
+                                        reason.map_or_else(|| command.shortcut(), Into::into),
+                                    ),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose(id, window, cx)
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            );
         div()
             .size_full()
             .id(("palette", cx.entity_id()))
@@ -183,127 +225,85 @@ impl Palette {
             .on_key_down(cx.listener(Explorer::key_down))
             .flex()
             .flex_col()
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
+            .bg(rgb(look.list))
+            .text_color(rgb(look.text))
+            .text_size(look.names())
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h(px(54.))
-                    .bg(rgb(PANEL))
+                field_row(look)
+                    .child(field(
+                        &self.query,
+                        "Type a command…",
+                        Icon::Prompt,
+                        true,
+                        look,
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded_md()
-                            .bg(rgb(PAPER))
-                            .border_1()
-                            .border_color(rgb(INDIGO))
-                            .text_size(px(15.))
-                            .child(div().text_color(rgb(INDIGO)).child("›"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(self.query.is_empty(), |d| d.text_color(rgb(MUTED)))
-                                    .child(field),
-                            ),
-                    )
-                    .child(
-                        button("close-commands", "Cancel  Esc")
+                        button("close-commands", "Cancel  Esc", look)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
                     ),
             )
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(name),
-            )
-            .when(items.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(MUTED))
-                        .child("No matching commands"),
-                )
+            .when(count == 0, |d| {
+                d.child(toolbar::empty("No matching commands", "", look))
             })
-            .when(!items.is_empty(), |d| {
-                d.child(
-                    div().flex_1().min_h_0().px_2().overflow_hidden().child(
-                        uniform_list(
-                            "commands",
-                            items.len(),
-                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                                let focused = this.focus.is_focused(window);
-                                range
-                                    .map(|i| {
-                                        let command = items[i];
-                                        let id = command.id;
-                                        let reason = id.blocked(&state);
-                                        div()
-                                            .id(("command", i))
-                                            .h(px(42.))
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .px_3()
-                                            .text_size(px(15.))
-                                            .cursor_pointer()
-                                            .rounded_md()
-                                            .when(reason.is_some(), |d| d.text_color(rgb(MUTED)))
-                                            .when(selected == i && focused, |d| {
-                                                d.bg(rgb(INDIGO)).text_color(rgb(PAPER))
-                                            })
-                                            .when(selected == i && !focused, |d| {
-                                                d.bg(rgb(0xe6e8f1))
-                                            })
-                                            .when(selected != i, |d| d.hover(|s| s.bg(rgb(PANEL))))
-                                            .child(command.title)
-                                            .child(
-                                                div().text_size(px(13.)).child(reason.map_or_else(
-                                                    || command.shortcut(),
-                                                    Into::into,
-                                                )),
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.choose(id, window, cx)
-                                            }))
-                                    })
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(self.scroll.clone())
-                        .size_full(),
-                    ),
-                )
+            .when(count > 0, |d| {
+                d.child(rows().child(list.track_scroll(self.scroll.clone()).size_full()))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .bg(rgb(PANEL))
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(words),
-            )
     }
+}
+
+/// The area around a list of rows.
+pub(super) fn rows() -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .px(px(6.))
+        .pt(px(2.))
+        .overflow_hidden()
+}
+
+/// The strip that holds a text field above a list.
+pub(super) fn field_row(look: Look) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .px(px(6.))
+        .h(px(36.))
+        .bg(rgb(look.chrome))
+        .border_b_1()
+        .border_color(rgb(look.separator))
+}
+
+/// What has been typed, with a cursor, or a hint about what to type.
+pub(super) fn field(text: &str, hint: &'static str, shape: Icon, cursor: bool, look: Look) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if cursor { look.accent } else { look.border }))
+        .bg(rgb(look.list))
+        .text_size(px(13.))
+        .child(icon(shape, 14., look.accent))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .child(div().min_w_0().truncate().child(text.to_owned()))
+                .when(cursor, |d| {
+                    d.child(div().flex_none().w(px(1.5)).h(px(15.)).bg(rgb(look.accent)))
+                }),
+        )
+        .when(text.is_empty(), |d| {
+            d.child(div().truncate().text_color(rgb(look.text2)).child(hint))
+        })
 }
 
 #[cfg(test)]

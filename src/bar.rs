@@ -1,0 +1,239 @@
+//! The one bar at the bottom of the window. It shows the most important thing
+//! about the focused pane, and never more than one.
+use super::commands::Id;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tone {
+    Plain,
+    Good,
+    Busy,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Message {
+    pub(super) tone: Tone,
+    /// Shown in bold before the text.
+    pub(super) strong: String,
+    pub(super) text: String,
+    pub(super) actions: &'static [(Id, &'static str)],
+    pub(super) dismiss: bool,
+}
+
+const RECOVER: &[(Id, &str)] = &[(Id::Reload, "Reload"), (Id::Recover, "Find parent")];
+
+/// What the bar knows about the focused tab.
+#[derive(Clone, Default)]
+pub(super) struct Facts {
+    pub(super) error: Option<String>,
+    /// The status of search, a preview or ⌘K while it covers the list.
+    pub(super) cover: Option<String>,
+    pub(super) loading: bool,
+    /// A listing is on screen.
+    pub(super) listed: bool,
+    pub(super) stale: bool,
+    pub(super) notice: Option<String>,
+    pub(super) count: usize,
+    /// Settings that change what is listed, such as hidden files.
+    pub(super) flags: Vec<String>,
+    /// The selected name, when the pane is too narrow to show it in full.
+    pub(super) item: Option<String>,
+}
+
+fn message(tone: Tone, text: impl Into<String>) -> Message {
+    Message {
+        tone,
+        strong: String::new(),
+        text: text.into(),
+        actions: &[],
+        dismiss: false,
+    }
+}
+
+impl Facts {
+    /// Highest priority first.
+    pub(super) fn message(self) -> Message {
+        if let Some(error) = self.error {
+            // An unavailable folder keeps its way out next to the reason.
+            return Message {
+                actions: if self.stale && !self.loading {
+                    RECOVER
+                } else {
+                    &[]
+                },
+                dismiss: true,
+                ..message(Tone::Error, error)
+            };
+        }
+        if let Some(cover) = self.cover {
+            return message(Tone::Plain, cover);
+        }
+        if self.loading {
+            return message(Tone::Busy, "Reading folder…");
+        }
+        if self.stale {
+            return Message {
+                strong: "Folder unavailable.".into(),
+                actions: RECOVER,
+                ..message(
+                    Tone::Warning,
+                    if self.listed {
+                        "This is the last listing. Edits are off."
+                    } else {
+                        "Reload it or go to another folder."
+                    },
+                )
+            };
+        }
+        if let Some(notice) = self.notice {
+            return message(Tone::Good, notice);
+        }
+        if let (Some(item), true) = (self.item, self.flags.is_empty()) {
+            return Message {
+                strong: item,
+                ..message(Tone::Plain, "")
+            };
+        }
+        let count = match self.count {
+            1 => "1 item".into(),
+            n => format!("{} items", grouped(n)),
+        };
+        let parts: Vec<_> = std::iter::once(count).chain(self.flags).collect();
+        message(Tone::Plain, parts.join("  ·  "))
+    }
+}
+
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Shortcuts shown while ⌘ is held.
+pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
+    let mut hints = if split {
+        vec![
+            (Id::CopyTo, "Copy"),
+            (Id::MoveTo, "Move"),
+            (Id::Split, "One pane"),
+            (Id::Search, "Search"),
+            (Id::Commands, "Commands"),
+        ]
+    } else {
+        vec![
+            (Id::Search, "Search"),
+            (Id::CopyTo, "Copy"),
+            (Id::Rename, "Rename"),
+            (Id::Split, "Two panes"),
+            (Id::Commands, "Commands"),
+        ]
+    };
+    if width < 540. {
+        hints.drain(1..3);
+    }
+    if width >= 740. {
+        hints.push((Id::CopyPath, "Copy path"));
+    }
+    hints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_most_important_message_wins() {
+        let mut facts = Facts {
+            error: Some("Copy failed".into()),
+            cover: Some("3 found".into()),
+            loading: true,
+            listed: true,
+            stale: true,
+            notice: Some("Copied".into()),
+            count: 2,
+            flags: vec!["Hidden files shown".into()],
+            item: Some("notes.txt".into()),
+        };
+        let say = |facts: &Facts| facts.clone().message();
+        assert_eq!(
+            (say(&facts).tone, say(&facts).text.as_str()),
+            (Tone::Error, "Copy failed")
+        );
+        facts.error = None;
+        assert_eq!(say(&facts).text, "3 found");
+        facts.cover = None;
+        assert_eq!(say(&facts).tone, Tone::Busy);
+        facts.loading = false;
+        assert_eq!(
+            (say(&facts).tone, say(&facts).actions),
+            (Tone::Warning, RECOVER)
+        );
+        facts.stale = false;
+        assert_eq!(
+            (say(&facts).tone, say(&facts).text.as_str()),
+            (Tone::Good, "Copied")
+        );
+        facts.notice = None;
+        assert_eq!(say(&facts).text, "2 items  ·  Hidden files shown");
+        facts.flags.clear();
+        assert_eq!(say(&facts).strong, "notes.txt");
+        facts.item = None;
+        facts.count = 1;
+        assert_eq!(say(&facts).text, "1 item");
+    }
+
+    #[test]
+    fn a_failed_folder_keeps_its_way_out() {
+        let failed = Facts {
+            error: Some("Could not read folder".into()),
+            stale: true,
+            ..Facts::default()
+        };
+        assert_eq!(failed.clone().message().actions, RECOVER);
+        // While a reload runs there is nothing to press yet.
+        let retrying = Facts {
+            loading: true,
+            ..failed.clone()
+        };
+        assert!(retrying.message().actions.is_empty());
+        let elsewhere = Facts {
+            stale: false,
+            ..failed
+        };
+        let message = elsewhere.message();
+        assert!(message.actions.is_empty() && message.dismiss);
+    }
+
+    #[test]
+    fn large_counts_are_grouped() {
+        for (number, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (100_000, "100,000"),
+        ] {
+            assert_eq!(grouped(number), text);
+        }
+    }
+
+    #[test]
+    fn hints_have_shortcuts_and_fit_narrow_windows() {
+        for split in [false, true] {
+            for width in [480., 600., 860.] {
+                let hints = hints(split, width);
+                assert!(hints
+                    .iter()
+                    .all(|(id, _)| !id.command().shortcut().is_empty()));
+                assert!(hints.len() <= if width < 540. { 3 } else { 6 });
+                assert!(hints.iter().any(|(id, _)| *id == Id::Commands));
+            }
+        }
+    }
+}

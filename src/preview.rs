@@ -171,7 +171,31 @@ impl Explorer {
 }
 
 impl Preview {
-    pub(super) fn render(&self, view: &Explorer, cx: &mut Context<Explorer>) -> impl IntoElement {
+    /// A line about the file for the bar.
+    pub(super) fn info(&self) -> String {
+        match &self.content {
+            None => "Loading preview…".into(),
+            Some(Err(_)) => "Preview unavailable. ⌘Y shows Quick Look.".into(),
+            Some(Ok(Content::Image(_, w, h))) => format!("{w} × {h} pixels"),
+            Some(Ok(Content::Text(_, true))) => "UTF-8  ·  First 64 KiB".into(),
+            Some(Ok(Content::Text(_, false))) => "UTF-8".into(),
+        }
+    }
+
+    pub(super) fn render(
+        &self,
+        view: &Explorer,
+        window: &Window,
+        cx: &mut Context<Explorer>,
+    ) -> impl IntoElement {
+        let look = look(cx);
+        let title = toolbar::fit(
+            &self.title,
+            view.list_width(window) - px(120.),
+            look.names(),
+            FontWeight::SEMIBOLD,
+            window,
+        );
         let center = div()
             .flex_1()
             .min_h_0()
@@ -180,44 +204,31 @@ impl Preview {
             .justify_center()
             .p_4()
             .overflow_hidden();
-        let (body, info) = match self.content.as_ref() {
-            None => (center.child("Loading preview…"), String::new()),
-            Some(Err(error)) => (
-                center
-                    .text_color(rgb(MUTED))
-                    .child(recovery::describe("Preview", error)),
-                "Preview unavailable".into(),
-            ),
-            Some(Ok(Content::Image(image, w, h))) => (
-                center
-                    .bg(rgb(0xe9ebf4))
-                    .child(img(image.clone()).size_full()),
-                format!("{w} × {h} pixels"),
-            ),
-            Some(Ok(Content::Text(value, cut))) => {
-                let text = div()
+        let body = match self.content.as_ref() {
+            None => center,
+            Some(Err(error)) => center
+                .text_color(rgb(look.text2))
+                .child(recovery::describe("Preview", error)),
+            Some(Ok(Content::Image(image, ..))) => center
+                .bg(rgb(look.chrome))
+                .child(img(image.clone()).size_full()),
+            Some(Ok(Content::Text(value, _))) => div().flex_1().min_h_0().flex().flex_col().child(
+                div()
                     .id("text-preview")
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
-                    .p_4()
+                    .px_3()
+                    .py(px(10.))
                     .font_family("Menlo")
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_size(look.columns())
+                    .line_height(look.names() + px(5.))
                     .child(if value.is_empty() {
                         "Empty file".into()
                     } else {
                         value.clone()
-                    });
-                (
-                    div().flex_1().min_h_0().flex().flex_col().child(text),
-                    if *cut {
-                        "UTF-8  ·  First 64 KiB".into()
-                    } else {
-                        "UTF-8".into()
-                    },
-                )
-            }
+                    }),
+            ),
         };
         div()
             .size_full()
@@ -226,40 +237,27 @@ impl Preview {
             .id(("preview", cx.entity_id()))
             .track_focus(&view.focus)
             .on_key_down(cx.listener(Explorer::key_down))
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
+            .bg(rgb(look.list))
+            .text_color(rgb(look.text))
+            .text_size(look.names())
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(48.))
-                    .px_3()
-                    .bg(rgb(PANEL))
-                    .gap_2()
+                palette::field_row(look)
+                    .pl_3()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title.clone()),
+                            .child(title),
                     )
                     .child(
-                        button("close-preview", "Done  Esc")
+                        button("close-preview", "Done  Esc", look)
                             .on_click(cx.listener(|this, _, w, cx| this.close_preview(w, cx))),
                     ),
             )
             .child(body)
-            .child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(PANEL))
-                    .text_color(rgb(MUTED))
-                    .child(info),
-            )
     }
 }
 

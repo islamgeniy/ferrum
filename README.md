@@ -24,23 +24,31 @@ Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or B
 
 The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search, previews and the command palette, and during file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
 
+## The window
+
+The toolbar goes back and forward, shows the path, searches, opens a second pane and lists commands. Rest the pointer on a button for its name and shortcut. A dimmed button says why it cannot run. The title bar shows the folder in the focused pane.
+
+The bar at the bottom shows one thing at a time, the most important first: an error, a folder that is loading or unavailable, the last result, then the number of items. Hold ⌘ for the main shortcuts.
+
+Colors follow the light or dark setting of macOS. ⌘+ and ⌘− change the text size in five steps, and ⌘0 returns to the default. The size applies until you quit. In a narrow list, a long name is shortened in the middle so that its extension stays visible.
+
 ## Tabs and split view
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘T / ⌘W | Open a fresh tab in the current folder / close the active tab |
 | Control-Tab / Control-Shift-Tab | Next / previous tab in this pane |
-| ⌘\\ | Show both panes or keep just the focused pane visible |
+| ⌘\\ | Show both panes or keep just the focused pane visible. The toolbar has a button for it |
 | Tab | Switch focus between visible panes |
 | ⌘[ / ⌘] or ⌘← / ⌘→ | Go back / forward in this tab |
 
-The first split opens the same folder in a new pane. Click a pane to focus it. The blue selection receives keyboard commands. Each tab keeps its own selection, scroll position, dotfile setting and history for this window. Single hides the other pane with its tabs intact. Closing the last tab in one pane reveals the remaining pane. Closing the last tab in the window quits Ferrum.
+The first split opens the same folder in a new pane. Click a pane to focus it. The focused pane has a colored line above its path and a solid selection. It receives keyboard commands. Each tab keeps its own selection, scroll position, dotfile setting and history for this window. Press ⌘\ again to hide the other pane with its tabs intact. Tabs appear once a pane has two. Closing the last tab in one pane reveals the remaining pane. Closing the last tab in the window quits Ferrum.
 
 Back and Forward rescan the folder before restoring your place. A failed scan leaves you on the current listing so you can retry. If the selected name has disappeared, Ferrum selects the item at the saved row or the last remaining item. Use ⌘R to refresh another tab or pane after a file operation.
 
 ## Search the current folder
 
-Press ⌘F or choose Search in the active pane. Type part of a file or folder name. For example, `proj` finds `Project-Plan.pdf` and `my-project`. Each match shows its containing folder relative to the search root.
+Press ⌘F or click the magnifying glass in the toolbar. Type part of a file or folder name. For example, `proj` finds `Project-Plan.pdf` and `my-project`. Each match shows its containing folder relative to the search root.
 
 - Use ↑ and ↓ to select a result. Return or a double-click shows the item selected in its containing folder.
 - Press ⌘A to replace the query, ⌘V to paste or ⌘Delete to clear it. Escape returns to the previous listing and selection.
@@ -52,9 +60,9 @@ While a query is active, Ferrum checks directory metadata about every 1.5 second
 
 ## Command palette
 
-While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the bottom bar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
+While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the toolbar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
 
-The list has every command. The last line says what Return will do with the current selection. A command that cannot run stays in the list with the reason, and Return leaves the palette open.
+The list has every command. The bar says what Return will do with the current selection. A command that cannot run stays in the list with the reason, and Return leaves the palette open.
 
 For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input.
 
@@ -78,7 +86,7 @@ Press ⌘Y or choose **Quick Look** from Commands to open a separate macOS Quick
 
 ## Git status
 
-In a trusted working tree, press ⌘G or click Git to show the branch and changes under the current folder. Rows show staged edits, unstaged edits, untracked paths and conflicts. Folders summarize changes beneath them. The total includes deleted paths, hidden items and both sides of renames. Submodule changes are excluded.
+In a trusted working tree, press ⌘G to show the branch and changes under the current folder. The bar has the branch and the total. Rows show staged edits, unstaged edits, untracked paths and conflicts. Folders summarize changes beneath them. The total includes deleted paths, hidden items and both sides of renames. Submodule changes are excluded.
 
 Press ⌘R to refresh the snapshot or ⌘G to hide it. Changing folders turns it off. Ferrum runs the system Git in the background with optional locks and filesystem monitors disabled. It skips global and system Git configuration, so global ignore rules may differ from your shell. Local repository settings can still apply.
 
@@ -92,7 +100,7 @@ Drag one file, link or folder from Finder or a Ferrum row onto a folder row, or 
 
 ## File actions on macOS
 
-Select one item and use the action bar or a shortcut.
+Select one item and use a shortcut, the right-click menu or ⌘K.
 
 | Shortcut | Action |
 | --- | --- |

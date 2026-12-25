@@ -107,60 +107,6 @@ fn name_dialog(edit: Edit, initial: &str) -> io::Result<Option<String>> {
 }
 
 impl Explorer {
-    pub(super) fn edit_bar(
-        &self,
-        compact: bool,
-        state: &commands::State,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut bar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .px(px(if compact { 6. } else { 12. }))
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(0xe0e2ec));
-        for (edit, id) in [
-            (Edit::File, Id::NewFile),
-            (Edit::Folder, Id::NewFolder),
-            (Edit::Rename, Id::Rename),
-            (Edit::Copy, Id::CopyTo),
-            (Edit::Move, Id::MoveTo),
-            (Edit::Trash, Id::Trash),
-        ] {
-            let disabled = id.blocked(state).is_some();
-            let label = edit.label();
-            bar = bar.child(
-                div()
-                    .id(label)
-                    .flex()
-                    .gap_1()
-                    .px(px(if compact { 5. } else { 8. }))
-                    .py_1()
-                    .rounded_md()
-                    .text_size(px(13.))
-                    .when(edit == Edit::Trash, |d| d.text_color(rgb(DANGER)))
-                    .when(disabled, |d| d.opacity(0.45))
-                    .when(!disabled, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(PANEL)))
-                            .on_click(Self::press(id, cx))
-                    })
-                    .child(label)
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(11.))
-                                .child(id.command().shortcut()),
-                        )
-                    }),
-            );
-        }
-        bar
-    }
-
     pub(super) fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         if self.mutations_disabled() {
             return;

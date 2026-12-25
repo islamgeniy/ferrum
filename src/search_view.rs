@@ -19,6 +19,29 @@ pub(super) struct Search {
 }
 
 impl Search {
+    /// A line about the results for the bar.
+    pub(super) fn status(&self, revealing: bool) -> String {
+        let results = &self.results;
+        if revealing {
+            return "Opening the folder…".into();
+        }
+        if self.query.is_empty() {
+            return "Type part of a name".into();
+        }
+        if self.pending {
+            return "Searching…".into();
+        }
+        let mut text = format!(
+            "{} found  ·  {} searched",
+            results.hits.len(),
+            results.indexed
+        );
+        if results.skipped > 0 {
+            text += &format!("  ·  {} folders could not be read", results.skipped);
+        }
+        text
+    }
+
     fn accept(&mut self, results: Results) {
         let old = self.results.hits.get(self.selected);
         let index = old
@@ -119,9 +142,9 @@ impl Explorer {
         }
         match self.browser.reveal(&hit.path, hit.inode) {
             Ok(()) => {
-                self.loading = true;
                 self.error = None;
                 self.reveal = Some(self.path().join(&hit.path));
+                self.start_loading(cx);
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -203,57 +226,74 @@ impl Explorer {
         i: usize,
         selected: bool,
         focused: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let look = look(cx);
+        // The name and the folder share what the margins and the icon leave.
+        let taken = px(6. * 2. + 8. * 2. + look.icon() + 7. * 2. + 2.);
+        let room = (self.list_width(window) - taken) / 2.;
         let active = selected && focused;
-        let muted = if active { 0xe3e7ff } else { MUTED };
         let kind = match hit.kind {
-            FileType::Directory if hit.package => "Package",
-            FileType::Directory => "Folder",
-            FileType::Symlink => "Link",
-            _ => "File",
+            FileType::Directory if hit.package => commands::Kind::Package,
+            FileType::Directory => commands::Kind::Folder,
+            FileType::Symlink => commands::Kind::Link,
+            _ => commands::Kind::File,
         };
-        let name = display(hit.path.file_name().unwrap());
+        let file_name = hit.path.file_name().unwrap();
         let parent = hit.path.parent().unwrap();
         let location = if parent.as_os_str().is_empty() {
             "This folder".into()
         } else {
             display(parent.as_os_str())
         };
+        let shape = icons::for_entry(kind, file_name);
+        let color = if active {
+            look.sel_text
+        } else if shape == Icon::Folder {
+            look.folder
+        } else {
+            look.text2
+        };
+        let columns = if active { look.sel_text2 } else { look.text2 };
         let target = hit.path.clone();
         div()
             .id(("hit", i))
-            .h(px(54.))
+            .h(px(look.row()))
             .w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .rounded_md()
-            .when(active, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
-            .when(selected && !focused, |d| d.bg(rgb(0xe6e8f1)))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(PANEL))))
+            .gap(px(7.))
+            .px_2()
+            .rounded(px(5.))
+            .when(active, |d| {
+                d.bg(rgb(look.sel)).text_color(rgb(look.sel_text))
+            })
+            .when(selected && !focused, |d| d.bg(rgb(look.off)))
+            .child(icon(shape, look.icon(), color))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(rgb(muted))
-                            .child(location),
-                    ),
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(toolbar::fit(
+                        &display(file_name),
+                        room,
+                        look.names(),
+                        FontWeight::NORMAL,
+                        window,
+                    )),
             )
-            .child(div().text_color(rgb(muted)).text_size(px(13.)).child(kind))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(look.columns())
+                    .text_color(rgb(columns))
+                    .child(location),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let Some(search) = &mut this.search else {
                     return;
@@ -275,65 +315,30 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let look = look(cx);
         let count = search.results.hits.len();
         let focused = self.focus.is_focused(window);
         let empty = search.query.is_empty();
-        let root = self.path();
-        let title = display(root.file_name().unwrap_or(root.as_os_str()));
+        let title = commands::folder_name(self.path());
         let scope = if self.browser.current().unwrap().hidden() {
-            "Including dotfiles"
+            "Hidden files included"
         } else {
-            "Excluding dotfiles"
+            "Hidden files left out"
         };
-        let status = if self.loading {
-            "Revealing…".into()
-        } else if search.pending {
-            "Searching…".into()
-        } else if empty {
-            "Type part of a name".into()
-        } else {
-            format!("{} found  ·  {} indexed", count, search.results.indexed)
-        };
-        let placeholder = if empty {
-            "Search files and folders…".to_owned()
-        } else {
-            search.query.clone()
-        };
-        let field = div()
-            .flex()
-            .items_center()
-            .px_3()
-            .gap_2()
-            .h(px(54.))
-            .flex_none()
-            .bg(rgb(PANEL))
+        let all = search.select_all && !empty;
+        let field = palette::field_row(look)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(PAPER))
-                    .border_1()
-                    .border_color(rgb(if focused { INDIGO } else { 0xd3d7e3 }))
-                    .px_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .truncate()
-                            .when(empty, |d| d.text_color(rgb(MUTED)))
-                            .when(!empty && search.select_all, |d| {
-                                d.bg(rgb(INDIGO)).text_color(rgb(PAPER))
-                            })
-                            .child(placeholder),
-                    )
-                    .when(!empty && !search.select_all && focused, |d| {
-                        d.child(div().w(px(1.)).h(px(17.)).bg(rgb(INDIGO)))
-                    }),
+                palette::field(
+                    &search.query,
+                    "Search files and folders…",
+                    Icon::Search,
+                    focused && !all,
+                    look,
+                )
+                .when(all, |d| d.bg(rgb(look.tint)).border_color(rgb(look.accent))),
             )
             .child(
-                button("exit-search", "Done  Esc")
+                button("exit-search", "Done  Esc", look)
                     .on_click(cx.listener(|this, _, _, cx| this.end_search(cx))),
             );
         div()
@@ -343,9 +348,9 @@ impl Explorer {
             .id(("search-view", cx.entity_id()))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
-            .text_size(px(15.))
+            .bg(rgb(look.list))
+            .text_color(rgb(look.text))
+            .text_size(look.names())
             .child(field)
             .child(
                 div()
@@ -353,54 +358,36 @@ impl Explorer {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px_4()
-                    .h(px(32.))
+                    .px(px(14.))
+                    .h(px(look.row()))
                     .flex_none()
-                    .text_size(px(13.))
-                    .text_color(rgb(MUTED))
+                    .bg(rgb(look.chrome))
+                    .border_b_1()
+                    .border_color(rgb(look.separator))
+                    .text_size(look.headers())
+                    .text_color(rgb(look.text2))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(format!("In {title} and subfolders")),
+                            .child(format!("In {title} and its subfolders")),
                     )
                     .child(scope),
             )
-            .when_some(self.error.clone(), |d, e| {
-                d.child(div().px_4().py_2().text_color(rgb(DANGER)).child(e))
-            })
-            .when(search.results.skipped > 0, |d| {
-                d.child(
-                    div()
-                        .px_4()
-                        .text_size(px(13.))
-                        .text_color(rgb(DANGER))
-                        .child(format!("Folders skipped · {}", search.results.skipped)),
-                )
-            })
             .when(count == 0, |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(MUTED))
-                        .child(if empty {
-                            "Search by filename"
-                        } else if search.pending {
-                            "Searching…"
-                        } else if self.error.is_some() {
-                            ""
-                        } else {
-                            "No matching names"
-                        }),
-                )
+                let title = if empty {
+                    "Search by name"
+                } else if search.pending || self.error.is_some() {
+                    ""
+                } else {
+                    "No matching names"
+                };
+                d.child(toolbar::empty(title, "", look))
             })
             .when(count > 0, |d| {
                 d.child(
-                    div().px_2().flex_1().min_h(px(0.)).overflow_hidden().child(
+                    palette::rows().child(
                         uniform_list(
                             "search-hits",
                             count,
@@ -414,6 +401,7 @@ impl Explorer {
                                             i,
                                             i == search.selected,
                                             focused,
+                                            window,
                                             cx,
                                         )
                                     })
@@ -425,24 +413,5 @@ impl Explorer {
                     ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(34.))
-                    .flex_none()
-                    .bg(rgb(PANEL))
-                    .text_color(rgb(MUTED))
-                    .text_size(px(13.))
-                    .child(status)
-                    .when(count > 0, |d| {
-                        d.child(
-                            button("reveal", "↩ Show in folder")
-                                .on_click(cx.listener(|this, _, _, cx| this.reveal_result(cx))),
-                        )
-                    }),
-            )
     }
 }
