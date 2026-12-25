@@ -43,13 +43,13 @@ impl From<fs::FileType> for FileKind {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Item {
-    pub(crate) name: OsString,
-    pub(crate) kind: FileKind,
-    pub(crate) inode: u64,
+pub struct Item {
+    pub name: OsString,
+    pub kind: FileKind,
+    pub inode: u64,
     /// None until it is known, and for anything but a file.
-    pub(crate) size: Option<u64>,
-    pub(crate) modified: Option<i64>,
+    pub size: Option<u64>,
+    pub modified: Option<i64>,
 }
 
 /// Nanoseconds since 1970.
@@ -100,16 +100,33 @@ pub(crate) fn details(
     mut go_on: impl FnMut(usize) -> bool,
 ) -> io::Result<Option<Vec<Item>>> {
     #[cfg(target_os = "macos")]
-    match bulk::read(folder, &keep, &mut go_on) {
-        // Some network volumes only answer one item at a time.
+    if let Some(items) = in_open_folder(&fs::File::open(folder)?, folder, &keep, &mut go_on)? {
+        return Ok(items);
+    }
+    one_by_one(folder, keep, go_on)
+}
+
+/// The same for a folder that is already open, so that nothing can take its place
+/// on the way. The outer None means that this volume only answers one item at a
+/// time, as some network volumes do.
+#[cfg(target_os = "macos")]
+pub fn in_open_folder(
+    directory: &fs::File,
+    folder: &Path,
+    keep: impl Fn(&OsStr) -> bool,
+    go_on: impl FnMut(usize) -> bool,
+) -> io::Result<Option<Option<Vec<Item>>>> {
+    match bulk::read(directory, folder, keep, go_on) {
         Err(error)
             if matches!(
                 error.raw_os_error(),
                 Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)
-            ) => {}
-        result => return result,
+            ) =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
     }
-    one_by_one(folder, keep, go_on)
 }
 
 /// Read only what the folder itself stores: names, kinds and inodes. In a large
@@ -199,11 +216,11 @@ mod bulk {
     }
 
     pub(super) fn read(
+        directory: &fs::File,
         folder: &Path,
         keep: impl Fn(&OsStr) -> bool,
         mut go_on: impl FnMut(usize) -> bool,
     ) -> io::Result<Option<Vec<Item>>> {
-        let directory = fs::File::open(folder)?;
         let mut wanted = Wanted {
             count: 5,
             reserved: 0,

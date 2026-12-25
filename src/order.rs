@@ -3,6 +3,7 @@ use crate::Entry;
 use std::{
     cmp::Reverse,
     collections::HashMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
@@ -62,7 +63,8 @@ pub fn set(folder: &Path, order: Order) {
 }
 
 pub(crate) fn sort(entries: &mut Vec<Entry>, order: Order) {
-    let mut rows = names::sorted(entries);
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_os_str()).collect();
+    let mut rows = names::sorted(&names);
     let entry = |row: &u32| &entries[*row as usize];
     // Rows are in name order here, and these sorts keep it among equals.
     let folder = |row: &u32| entry(row).kind.is_dir() && !entry(row).package;
@@ -87,13 +89,30 @@ pub(crate) fn sort(entries: &mut Vec<Entry>, order: Order) {
     entries.extend(rows.iter().filter_map(|&row| old[row as usize].take()));
 }
 
+/// The place of each name in Finder's order. The same name has the same place.
+pub fn places(names: &[&OsStr]) -> Vec<u32> {
+    let mut places = vec![0; names.len()];
+    let mut last: Option<(&OsStr, u32)> = None;
+    for row in names::sorted(names) {
+        let name = names[row as usize];
+        let place = match last {
+            Some((same, place)) if same == name => place,
+            Some((_, place)) => place + 1,
+            None => 0,
+        };
+        places[row as usize] = place;
+        last = Some((name, place));
+    }
+    places
+}
+
 #[cfg(not(target_os = "macos"))]
 mod names {
-    use crate::Entry;
+    use std::ffi::OsStr;
 
-    pub(super) fn sorted(entries: &[Entry]) -> Vec<u32> {
-        let mut rows: Vec<u32> = (0..entries.len() as u32).collect();
-        rows.sort_by(|&a, &b| entries[a as usize].name.cmp(&entries[b as usize].name));
+    pub(super) fn sorted(names: &[&OsStr]) -> Vec<u32> {
+        let mut rows: Vec<u32> = (0..names.len() as u32).collect();
+        rows.sort_by_key(|&row| names[row as usize]);
         rows
     }
 }
@@ -102,8 +121,11 @@ mod names {
 mod names {
     //! Finder's rules come from macOS: numbers count as numbers, case and
     //! accents only break ties, and the language of the Mac decides the rest.
-    use crate::Entry;
-    use std::{cmp::Ordering, ffi::c_void, ptr};
+    use std::{
+        cmp::Ordering,
+        ffi::{c_void, OsStr},
+        ptr,
+    };
 
     #[link(name = "CoreServices", kind = "framework")]
     extern "C" {
@@ -180,14 +202,14 @@ mod names {
 
     type Key = Option<Box<[u32]>>;
 
-    fn keys(entries: &[Entry]) -> Vec<Key> {
+    fn keys(names: &[&OsStr]) -> Vec<Key> {
         let Some(collator) = Collator::new() else {
-            return entries.iter().map(|_| None).collect();
+            return names.iter().map(|_| None).collect();
         };
         let (mut text, mut space) = (Vec::new(), Vec::new());
-        entries
+        names
             .iter()
-            .map(|entry| collator.key(&entry.name.to_string_lossy(), &mut text, &mut space))
+            .map(|name| collator.key(&name.to_string_lossy(), &mut text, &mut space))
             .collect()
     }
 
@@ -207,8 +229,8 @@ mod names {
 
     /// 7, 07 and 007 are the same number to macOS. Finder shows the shortest
     /// first. None if the names differ in more than that.
-    fn zeros(a: &Entry, b: &Entry) -> Option<Ordering> {
-        let (a, b) = (a.name.as_encoded_bytes(), b.name.as_encoded_bytes());
+    fn zeros(a: &OsStr, b: &OsStr) -> Option<Ordering> {
+        let (a, b) = (a.as_encoded_bytes(), b.as_encoded_bytes());
         let words = |name: &'_ [u8]| -> Vec<u8> {
             let bytes = name.iter().copied();
             bytes.filter(|byte| !byte.is_ascii_digit()).collect()
@@ -216,7 +238,7 @@ mod names {
         (words(a) == words(b)).then(|| a.len().cmp(&b.len()))
     }
 
-    fn compare(a: &Entry, a_key: &Key, b: &Entry, b_key: &Key) -> Ordering {
+    fn compare(a: &OsStr, a_key: &Key, b: &OsStr, b_key: &Key) -> Ordering {
         let order = match (a_key.as_deref(), b_key.as_deref()) {
             (Some(x), Some(y)) => {
                 let (mut equivalent, mut order) = (0, 0);
@@ -239,16 +261,16 @@ mod names {
             }
             (x, y) => x.is_none().cmp(&y.is_none()),
         };
-        order.then_with(|| a.name.cmp(&b.name))
+        order.then_with(|| a.cmp(b))
     }
 
-    pub(super) fn sorted(entries: &[Entry]) -> Vec<u32> {
-        let keys = if entries.len() < LARGE {
-            keys(entries)
+    pub(super) fn sorted(names: &[&OsStr]) -> Vec<u32> {
+        let keys = if names.len() < LARGE {
+            keys(names)
         } else {
             std::thread::scope(|scope| {
-                let parts: Vec<_> = entries
-                    .chunks(entries.len().div_ceil(THREADS))
+                let parts: Vec<_> = names
+                    .chunks(names.len().div_ceil(THREADS))
                     .map(|part| scope.spawn(|| keys(part)))
                     .collect();
                 parts
@@ -257,12 +279,12 @@ mod names {
                     .collect()
             })
         };
-        let mut rows: Vec<u32> = (0..entries.len() as u32).collect();
+        let mut rows: Vec<u32> = (0..names.len() as u32).collect();
         rows.sort_unstable_by(|&a, &b| guess(&keys[a as usize], &keys[b as usize]));
         // Almost free when the guess was right, and correct when it was not.
         rows.sort_by(|&a, &b| {
             let (a, b) = (a as usize, b as usize);
-            compare(&entries[a], &keys[a], &entries[b], &keys[b])
+            compare(names[a], &keys[a], names[b], &keys[b])
         });
         rows
     }
@@ -305,6 +327,16 @@ mod tests {
         let mut entries = mixed();
         sort(&mut entries, order);
         entries
+    }
+
+    #[test]
+    fn equal_names_share_a_place() {
+        let names = ["b", "a10", "a2", "b", "A2", "a10"].map(OsStr::new);
+        let places = places(&names);
+        assert_eq!((places[0], places[1]), (places[3], places[5]));
+        assert!(places[2] < places[1] && places[4] < places[1]);
+        assert!(places[1] < places[0] && places[2] != places[4]);
+        assert!(super::places(&[]).is_empty());
     }
 
     #[test]

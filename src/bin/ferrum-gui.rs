@@ -4,8 +4,8 @@ use ferrum::{
 };
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    EntityId, FocusHandle, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    ScrollStrategy, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use std::{
     ffi::OsStr,
@@ -27,6 +27,8 @@ mod commands;
 use commands::{Id, Scope};
 #[path = "../drag_drop.rs"]
 mod drag_drop;
+#[path = "../field.rs"]
+mod field;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
@@ -43,6 +45,8 @@ mod item_menu;
 mod menu;
 #[path = "../open_app.rs"]
 mod open_app;
+#[path = "../overlay.rs"]
+mod overlay;
 #[path = "../palette.rs"]
 mod palette;
 #[path = "../preview.rs"]
@@ -104,6 +108,12 @@ struct Explorer {
     notice: Option<String>,
     error: Option<String>,
 }
+
+/// The row that was clicked last, in any tab. Both clicks of a double-click have
+/// to land on it, and not the first one on an overlay that covered it.
+struct Clicked(Option<(EntityId, u64)>);
+
+impl Global for Clicked {}
 
 fn open(path: PathBuf, wake: async_channel::Sender<()>) -> io::Result<BackgroundBrowser> {
     BackgroundBrowser::open_with_notify(path, move || {
@@ -528,7 +538,7 @@ impl Explorer {
         let key = &event.keystroke;
         let held = menu::held(event);
         let command = commands::for_key(key);
-        let covered = self.preview.is_some() || self.search.is_some() || self.palette.is_some();
+        let covered = self.preview.is_some();
         if key.modifiers.platform
             && (key.modifiers.control || key.modifiers.alt)
             && (covered || command.is_none())
@@ -538,22 +548,6 @@ impl Explorer {
         if self.preview.is_some() {
             if !held && matches!(key.key.as_str(), "escape" | "space" | "enter") {
                 self.close_preview(window, cx);
-            }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
-        if self.search.is_some() {
-            self.search_key(key, cx);
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
-        if self.palette.is_some() {
-            if command.is_some_and(|c| c.id == Id::Commands) {
-                self.toggle_palette(cx);
-            } else {
-                self.palette_key(event, window, cx);
             }
             window.prevent_default();
             cx.stop_propagation();
@@ -649,6 +643,7 @@ impl Explorer {
             .git
             .as_ref()
             .and_then(|git| git.label(&entry.name, &look));
+        let inode = entry.inode;
         let color2 = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
@@ -679,7 +674,10 @@ impl Explorer {
                 }
                 this.selected = index;
                 this.notice = None;
-                if event.click_count() == 2 {
+                let row = Some((cx.entity_id(), inode));
+                let again = cx.try_global().is_some_and(|last: &Clicked| last.0 == row);
+                cx.set_global(Clicked(row));
+                if event.click_count() == 2 && again {
                     this.run(Id::Open, window, cx);
                 }
                 cx.notify();
@@ -718,7 +716,7 @@ impl Explorer {
         window.viewport_size().width / if self.split { 2. } else { 1. }
     }
 
-    /// Search, a preview or ⌘K covers the list.
+    /// Search, a preview or ⌘K covers the list, or a part of it.
     fn covered(&self) -> Option<Id> {
         if self.palette.is_some() {
             Some(Id::Commands)
@@ -730,8 +728,7 @@ impl Explorer {
     }
 
     fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.search = None;
+        self.close_overlay(cx);
         self.close_preview(window, cx);
     }
 
@@ -758,10 +755,9 @@ impl Explorer {
             closing: false,
             error: self.error.clone(),
             failure: self.work.read(cx).failure().cloned(),
-            cover: match (&self.palette, &self.preview, &self.search) {
-                (Some(palette), ..) => Some(palette.words(&self.state(cx))),
-                (_, Some(preview), _) => Some(preview.info()),
-                (.., Some(search)) => Some(search.status(self.loading)),
+            cover: match (&self.preview, &self.search) {
+                (Some(preview), _) => Some(preview.info()),
+                (_, Some(search)) => search.status(),
                 _ => None,
             },
             loading: self.slow || (self.loading && folder.is_none()),
@@ -798,14 +794,8 @@ impl Explorer {
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(palette) = &self.palette {
-            return palette.render(self, cx).into_any_element();
-        }
         if let Some(preview) = &self.preview {
             return preview.render(self, window, cx).into_any_element();
-        }
-        if let Some(search) = &self.search {
-            return self.search_view(search, window, cx).into_any_element();
         }
         let count = self.browser.current().map_or(0, |b| b.entries().len());
         #[cfg(feature = "benchmark")]
@@ -831,8 +821,11 @@ impl Render for Explorer {
             .flex_col()
             .id(("explorer", cx.entity_id()))
             .map(|d| self.pane_drop(d, cx))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            // An overlay has the keys while it is open.
+            .when(!self.has_overlay(), |d| {
+                d.track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::key_down))
+            })
             .map(|d| {
                 let scopes = [Scope::Item, Scope::Folder];
                 commands::handle(d, &scopes, &state, cx, Self::run)
@@ -876,7 +869,7 @@ impl Render for Explorer {
                                 if !range.is_empty() {
                                     benchmark::row();
                                 }
-                                let focused = this.focus.is_focused(window);
+                                let focused = this.focus.is_focused(window) && !this.has_overlay();
                                 let entries = this.browser.current().unwrap().entries();
                                 range
                                     .map(|i| this.row(i, &entries[i], focused, &beside, window, cx))

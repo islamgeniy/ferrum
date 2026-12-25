@@ -10,7 +10,9 @@ mod read;
 mod scan;
 pub mod unfinished;
 use order::{Column, Order};
-pub use read::FileKind;
+#[cfg(target_os = "macos")]
+pub use read::in_open_folder;
+pub use read::{FileKind, Item};
 pub use scan::BackgroundBrowser;
 use scan::Scan;
 
