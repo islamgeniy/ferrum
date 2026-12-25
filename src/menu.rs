@@ -40,7 +40,7 @@ const FILE: Groups = &[
     &[Id::CloseTab],
 ];
 const VIEW: Groups = &[
-    &[Id::Split, Id::Sidebar],
+    &[Id::Split, Id::Follow, Id::Sidebar],
     &[Id::Filter, Id::Hidden, Id::Git, Id::Reload],
     &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
     &[Id::Larger, Id::Smaller, Id::NormalSize],

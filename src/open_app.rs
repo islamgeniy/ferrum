@@ -91,7 +91,7 @@ impl Explorer {
             state::used(folder, cx);
         }
         self.error = None;
-        self.notice = Some(OPENING.into());
+        self.notice = Some(Notice::note(OPENING));
         // macOS may verify a new app before `open` returns. Keep the tab usable.
         let worker = cx
             .background_executor()

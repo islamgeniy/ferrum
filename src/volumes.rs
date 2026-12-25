@@ -21,7 +21,7 @@ pub(super) struct Volume {
 
 /// The volumes at this moment. None until macOS has answered once.
 #[derive(Default)]
-pub(super) struct Volumes(Option<Vec<Volume>>);
+pub(super) struct Volumes(Option<Vec<Volume>>, Vec<PathBuf>);
 
 impl Global for Volumes {}
 
@@ -46,6 +46,42 @@ fn mounted() -> Vec<Volume> {
         });
         volumes.collect()
     })
+}
+
+/// Where network volumes are mounted. This asks the kernel for what it already
+/// knows, so a server that does not answer cannot hold it up.
+fn network_mounts() -> Vec<PathBuf> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+    let mut list: *mut libc::statfs = std::ptr::null_mut();
+    // SAFETY: The call stores a new array in `list` and returns its length. It is
+    // read once and freed here.
+    unsafe {
+        let count = getmntinfo_r_np(&mut list, libc::MNT_NOWAIT);
+        if count <= 0 || list.is_null() {
+            return Vec::new();
+        }
+        let mounts = std::slice::from_raw_parts(list, count as usize).iter();
+        let remote = mounts.filter(|mount| mount.f_flags & libc::MNT_LOCAL as u32 == 0);
+        let paths = remote.map(|mount| {
+            let path = CStr::from_ptr(mount.f_mntonname.as_ptr());
+            Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).to_owned()
+        });
+        let paths = paths.collect();
+        libc::free(list.cast());
+        paths
+    }
+}
+
+extern "C" {
+    // Intel Macs have an older function under the plain name.
+    #[cfg_attr(target_arch = "x86_64", link_name = "getmntinfo_r_np$INODE64")]
+    fn getmntinfo_r_np(list: *mut *mut libc::statfs, flags: libc::c_int) -> libc::c_int;
+}
+
+/// Whether this path is on a network volume, where reading can take long.
+pub(super) fn remote(path: &Path, cx: &App) -> bool {
+    let volumes = cx.try_global::<Volumes>();
+    volumes.is_some_and(|volumes| volumes.1.iter().any(|mount| path.starts_with(mount)))
 }
 
 pub(super) fn get(cx: &App) -> &[Volume] {
@@ -107,10 +143,14 @@ pub(super) fn watch(cx: &mut App) {
     cx.spawn(async move |cx| {
         while changed.recv().await.is_ok() {
             // A network volume that hangs must not hold up the window.
-            let volumes = cx.background_executor().spawn(async { mounted() }).await;
+            let (volumes, remote) = cx
+                .background_executor()
+                .spawn(async { (mounted(), network_mounts()) })
+                .await;
             let set = cx.update(|cx| {
-                if get(cx) != volumes {
-                    cx.set_global(Volumes(Some(volumes)));
+                let known = cx.try_global::<Volumes>();
+                if known.is_none_or(|known| known.1 != remote) || get(cx) != volumes {
+                    cx.set_global(Volumes(Some(volumes), remote));
                 }
             });
             if set.is_err() {
@@ -132,6 +172,13 @@ mod tests {
         assert!(startup.is_some_and(|volume| volume.name.len() > 1 && volume.name != "/"));
         // Parts of the system are volumes too, but nobody wants to see them.
         assert!(!volumes.iter().any(|v| v.path.starts_with("/System")));
+    }
+
+    #[test]
+    fn the_startup_volume_is_not_on_the_network() {
+        let mounts = network_mounts();
+        assert!(!mounts.contains(&"/".into()), "{mounts:?}");
+        assert!(mounts.iter().all(|mount| mount.is_absolute()));
     }
 
     #[test]

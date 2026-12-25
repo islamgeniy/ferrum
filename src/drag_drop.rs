@@ -65,16 +65,11 @@ fn target(element: Stateful<Div>, to: Destination, cx: &mut Context<Explorer>) -
     element
         .drag_over::<Source>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
         .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
-        .on_drop(cx.listener(move |this, source: &Source, w, cx| {
-            this.receive_drop(Incoming::Internal(source.clone()), folder.clone(), w, cx);
+        .on_drop(cx.listener(move |this, source: &Source, _, cx| {
+            this.receive_drop(Incoming::Internal(source.clone()), folder.clone(), cx);
         }))
-        .on_drop(cx.listener(move |this, source: &ExternalPaths, w, cx| {
-            this.receive_drop(
-                Incoming::External(source.paths().to_vec()),
-                to.clone(),
-                w,
-                cx,
-            );
+        .on_drop(cx.listener(move |this, source: &ExternalPaths, _, cx| {
+            this.receive_drop(Incoming::External(source.paths().to_vec()), to.clone(), cx);
         }))
 }
 
@@ -145,20 +140,14 @@ impl Explorer {
         cx.notify();
     }
 
-    fn receive_drop(
-        &mut self,
-        incoming: Incoming,
-        to: Destination,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn receive_drop(&mut self, incoming: Incoming, to: Destination, cx: &mut Context<Self>) {
         if self.mutations_disabled() {
             return;
         }
         // The question needs an answer, so bring it to the front.
         cx.emit(Ask::Focus);
         cx.activate(true);
-        self.uncover(window, cx);
+        self.close_overlay(cx);
         self.busy = true;
         self.error = None;
         self.notice = None;

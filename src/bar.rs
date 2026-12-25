@@ -5,6 +5,8 @@ use super::commands::Id;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone {
     Plain,
+    /// Nothing happened, and this is why.
+    Note,
     Good,
     Busy,
     Warning,
@@ -23,6 +25,40 @@ pub(super) struct Message {
 
 const RECOVER: &[(Id, &str)] = &[(Id::Reload, "Reload"), (Id::Recover, "Find parent")];
 
+/// A line about what just happened, or why nothing did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Notice {
+    text: String,
+    tone: Tone,
+}
+
+impl Notice {
+    /// An answer that is no success, such as why a command cannot run.
+    pub(super) fn note(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Note,
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for Notice {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Good,
+        }
+    }
+}
+
+impl std::ops::Deref for Notice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// What the bar knows about the focused tab.
 #[derive(Clone, Default)]
 pub(super) struct Facts {
@@ -33,13 +69,13 @@ pub(super) struct Facts {
     pub(super) failure: Option<String>,
     /// What keys do while the sidebar has them.
     pub(super) sidebar: Option<String>,
-    /// More about a search, or about a preview while it covers the list.
+    /// More about a search.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
     /// A listing is on screen.
     pub(super) listed: bool,
     pub(super) stale: bool,
-    pub(super) notice: Option<String>,
+    pub(super) notice: Option<Notice>,
     pub(super) count: usize,
     /// How many of them a filter shows.
     pub(super) shown: Option<usize>,
@@ -115,7 +151,7 @@ impl Facts {
             };
         }
         if let Some(notice) = self.notice {
-            return message(Tone::Good, notice);
+            return message(notice.tone, notice.text);
         }
         if let (Some((name, facts)), true) = (self.item, self.flags.is_empty()) {
             return Message {
@@ -157,6 +193,7 @@ pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
         vec![
             (Id::CopyTo, "Copy"),
             (Id::MoveTo, "Move"),
+            (Id::Follow, "Follow"),
             (Id::Split, "One pane"),
             (Id::GoTo, "Go to folder"),
             (Id::Commands, "Commands"),
@@ -172,8 +209,11 @@ pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
         ]
     };
     if width < 540. {
-        hints.remove(3);
-        hints.remove(1);
+        // Follow needs a wider window anyway.
+        hints.retain(|(id, _)| !matches!(id, Id::MoveTo | Id::Follow | Id::Filter));
+        if !split {
+            hints.retain(|(id, _)| *id != Id::CopyTo);
+        }
     }
     if width >= 740. {
         hints.push((Id::OpenBeside, "Open in other pane"));
@@ -226,6 +266,9 @@ mod tests {
             (say(&facts).tone, say(&facts).text.as_str()),
             (Tone::Good, "Copied")
         );
+        // A refusal has no tick.
+        facts.notice = Some(Notice::note("Copy is not available."));
+        assert_eq!(say(&facts).tone, Tone::Note);
         facts.notice = None;
         assert_eq!(say(&facts).text, "2 items  ·  Hidden files shown");
         facts.flags.clear();

@@ -315,9 +315,9 @@ impl Explorer {
                     crumb
                         .text_color(rgb(look.text2))
                         .hover(|s| s.text_color(rgb(look.accent)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.uncover(window, cx);
+                            this.close_overlay(cx);
                             this.act(Action::Jump(folder.clone()), cx)
                         }))
                         .child(text),

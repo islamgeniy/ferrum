@@ -128,6 +128,70 @@ impl Beside {
     }
 }
 
+/// The icon and the name of an item, in a list that is `width` wide. A long name
+/// loses its middle.
+pub(super) fn name_cell(
+    entry: &Entry,
+    width: Pixels,
+    columns: Columns,
+    active: bool,
+    look: Look,
+    window: &Window,
+) -> Div {
+    const GAP: Pixels = px(7.);
+    const AFTER_NAME: Pixels = px(12.);
+    // Everything beside the name: margins, padding, borders and columns.
+    let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
+    let room = width - taken - look.wide(columns.width());
+    let name = display(&entry.name);
+    let name = toolbar::fit(&name, room, look.names(), FontWeight::NORMAL, window);
+    let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
+    let color = if active {
+        look.sel_text
+    } else if shape == Icon::Folder {
+        look.folder
+    } else {
+        look.text2
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .pr(AFTER_NAME)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(icon(shape, look.icon(), color))
+        .child(name)
+}
+
+/// Column titles for a list that cannot be sorted.
+pub(super) fn plain_headers(columns: Columns, look: Look) -> Div {
+    let cell = |width: f32| div().flex_none().w(look.wide(width));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(look.row()))
+        .px(px(14.))
+        .bg(rgb(look.chrome))
+        .border_b_1()
+        .border_color(rgb(look.separator))
+        .text_size(look.headers())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(look.text2))
+        .whitespace_nowrap()
+        .child(div().flex_1().min_w_0().child("Name"))
+        .when(columns.size, |d| {
+            d.child(cell(SIZE).pr(look.wide(16.)).text_right().child("Size"))
+        })
+        .when(columns.modified, |d| {
+            d.child(cell(columns.modified_width()).child("Modified"))
+        })
+        .when(columns.kind, |d| d.child(cell(KIND).child("Kind")))
+}
+
 impl Explorer {
     /// Column titles. A click sorts, and a second click turns the order around.
     pub(super) fn headers(

@@ -22,6 +22,7 @@ mod benchmark;
 mod arrange;
 #[path = "../bar.rs"]
 mod bar;
+use bar::Notice;
 #[path = "../columns.rs"]
 mod columns;
 use columns::{Beside, Clock, Columns};
@@ -35,6 +36,8 @@ mod field;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
+#[path = "../follow.rs"]
+mod follow;
 #[path = "../git_status.rs"]
 mod git_status;
 #[path = "../go.rs"]
@@ -98,12 +101,18 @@ struct Explorer {
     git: Option<git_status::Snapshot>,
     palette: Option<palette::Palette>,
     item_menu: Option<item_menu::ItemMenu>,
-    preview: Option<preview::Preview>,
+    preview: Option<preview::Glance>,
+    /// It was below the list when that was drawn last.
+    below: bool,
     search: Option<search_view::Search>,
     go: Option<go::Go>,
     confirm: Option<transfer::Confirm>,
     /// The folder in the other pane, if both are on screen.
     beside: Option<PathBuf>,
+    /// The other pane shows what is selected here.
+    following: bool,
+    /// The window is too narrow for two lists.
+    cramped: bool,
     /// Why nothing can be copied there now.
     beside_waits: Option<&'static str>,
     /// A folder that somebody asked for by name.
@@ -137,7 +146,7 @@ struct Explorer {
     busy: bool,
     work: work::Shared,
     reveal: Option<PathBuf>,
-    notice: Option<String>,
+    notice: Option<Notice>,
     error: Option<String>,
 }
 
@@ -203,8 +212,10 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&work, |_, _, cx| cx.notify()).detach();
-        cx.on_release(|this, cx| this.clear_preview(None, cx))
-            .detach();
+        cx.on_release(|this, cx| {
+            this.close_preview(cx);
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window);
         cx.observe_window_activation(window, |this, window, cx| {
@@ -229,11 +240,14 @@ impl Explorer {
             palette: None,
             item_menu: None,
             preview: None,
+            below: false,
             search: None,
             go: None,
             confirm: None,
             beside: None,
             beside_waits: None,
+            following: false,
+            cramped: false,
             going: None,
             history: History::default(),
             split: false,
@@ -434,8 +448,8 @@ impl Explorer {
     }
 
     /// Select an item in the folder on screen.
-    fn show(&mut self, item: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.uncover(window, cx);
+    fn show(&mut self, item: &Path, cx: &mut Context<Self>) {
+        self.close_overlay(cx);
         let found = self.browser.current().and_then(|folder| {
             let entries = folder.entries().iter();
             let mut names = entries.map(|e| Some(e.name.as_os_str()));
@@ -457,13 +471,7 @@ impl Explorer {
 
     /// Open a folder, or the folder of an item, in this tab. `named` is for places
     /// that people asked for, and not for a result that Ferrum shows them.
-    fn visit(
-        &mut self,
-        visit: go::Visit,
-        named: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn visit(&mut self, visit: go::Visit, named: bool, cx: &mut Context<Self>) {
         let (folder, item) = match visit {
             go::Visit::Open(folder) => (folder, None),
             go::Visit::Show(item) => match item.parent().map(Path::to_owned) {
@@ -471,7 +479,7 @@ impl Explorer {
                 None => return,
             },
         };
-        self.uncover(window, cx);
+        self.close_overlay(cx);
         self.history.cancel_pending();
         let opened = if self.browser.current().is_some() {
             self.browser.go(folder.clone())
@@ -641,18 +649,11 @@ impl Explorer {
         let key = &event.keystroke;
         let held = menu::held(event);
         let command = commands::for_key(key);
-        let covered = self.preview.is_some();
         if key.modifiers.platform
             && (key.modifiers.control || key.modifiers.alt)
-            && (covered || command.is_none())
+            && command.is_none()
         {
             return false; // Leave system shortcuts such as ⌃⌘F to the menu bar.
-        }
-        if covered {
-            if !held && matches!(key.key.as_str(), "escape" | "space" | "enter") {
-                self.close_preview(window, cx);
-            }
-            return true;
         }
         if self.composing(cx) {
             return false;
@@ -677,7 +678,8 @@ impl Explorer {
                     self.filter_key(key, cx);
                 }
                 "c" | "x" if !key.modifiers.shift => {
-                    self.notice = Some("Files are copied with ⌘D and moved with ⇧⌘M.".into());
+                    self.notice =
+                        Some(Notice::note("Files are copied with ⌘D and moved with ⇧⌘M."));
                     cx.notify();
                 }
                 _ => return false,
@@ -687,7 +689,7 @@ impl Explorer {
         match key.key.as_str() {
             "enter" if key.modifiers.control => self.item_menu_from_keyboard(cx),
             "enter" | "right" if held => {}
-            "enter" if self.can_preview() => self.run(Id::Preview, window, cx),
+            "enter" if self.file_selected() => self.run(Id::Preview, window, cx),
             "enter" | "right" => {
                 self.clear_letters(cx);
                 self.act(Action::Enter, cx);
@@ -718,10 +720,14 @@ impl Explorer {
         true
     }
 
-    /// Escape takes back one thing at a time: letters, the filter, a message.
+    /// Escape takes back one thing at a time: letters, the filter, the preview, a
+    /// message.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.clear_letters(cx) || self.close_filter(cx) {
             return;
+        }
+        if self.close_preview(cx) {
+            return cx.notify();
         }
         if self.error.take().is_some() | self.notice.take().is_some() {
             return cx.notify();
@@ -746,28 +752,11 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const GAP: Pixels = px(7.);
-        const AFTER_NAME: Pixels = px(12.);
         let look = look(cx);
-        // Everything beside the name: margins, padding, borders and columns.
-        let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
-        let name = toolbar::fit(
-            &display(&entry.name),
-            self.width - taken - look.wide(beside.columns.width()),
-            look.names(),
-            FontWeight::NORMAL,
-            window,
-        );
         let selected = self.selected == index;
         let (active, idle) = (selected && focused, selected && !focused);
-        let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
-        let color = if active {
-            look.sel_text
-        } else if shape == Icon::Folder {
-            look.folder
-        } else {
-            look.text2
-        };
+        let width = self.list_width(cx);
+        let name = columns::name_cell(entry, width, beside.columns, active, look, window);
         let git = self
             .git
             .as_ref()
@@ -827,28 +816,21 @@ impl Explorer {
                     cx.stop_propagation();
                 }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(GAP)
-                    .pr(AFTER_NAME)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(icon(shape, look.icon(), color))
-                    .child(name),
-            )
+            .child(name)
             .children(beside.cells(entry, git, color2, active, look))
     }
 
-    /// Search, a preview or ⌘K covers the list, or a part of it.
+    /// What a preview beside the list leaves of the width of the pane.
+    fn list_width(&self, cx: &App) -> Pixels {
+        let preview = self.preview.as_ref();
+        let beside = preview.and_then(|_| arrange::preview(self.width, look(cx)));
+        self.width - beside.unwrap_or_default()
+    }
+
+    /// The command of the overlay that is open.
     fn covered(&self) -> Option<Id> {
         if self.palette.is_some() {
             Some(Id::Commands)
-        } else if self.preview.is_some() {
-            Some(Id::Preview)
         } else if let Some(confirm) = &self.confirm {
             Some(confirm.transfer.command())
         } else if let Some(transfer) = self.choosing() {
@@ -860,16 +842,11 @@ impl Explorer {
         }
     }
 
-    fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlay(cx);
-        self.close_preview(window, cx);
-    }
-
     /// Run a command from the toolbar or the bar, which stay on screen while a
     /// view covers the list. The button of that view closes it.
     fn click(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let covered = self.covered();
-        self.uncover(window, cx);
+        self.close_overlay(cx);
         if covered != Some(id) {
             self.run(id, window, cx);
         }
@@ -883,7 +860,7 @@ impl Explorer {
             flags.push("Hidden files shown".to_owned());
         }
         flags.extend(self.git.as_ref().map(git_status::Snapshot::summary));
-        let narrow = self.width < look(cx).wide(440.);
+        let narrow = self.list_width(cx) < look(cx).wide(440.);
         bar::Facts {
             closing: false,
             error: self.error.clone(),
@@ -898,11 +875,7 @@ impl Explorer {
                 };
                 format!("↩ Open  ·  ⌥↩ {beside}  ·  Esc Back to {back}")
             }),
-            cover: match (&self.preview, &self.search) {
-                (Some(preview), _) => Some(preview.info()),
-                (_, Some(search)) => search.status(),
-                _ => None,
-            },
+            cover: self.search.as_ref().and_then(|search| search.status()),
             loading: self.slow || (self.loading && folder.is_none()),
             listed: folder.is_some(),
             stale: self.browser.stale(),
@@ -936,23 +909,27 @@ impl Explorer {
 }
 
 impl Render for Explorer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(preview) = &self.preview {
-            return preview.render(self, window, cx).into_any_element();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_preview(cx);
+        let below = self.preview.is_some() && self.list_width(cx) == self.width;
+        if below && !std::mem::replace(&mut self.below, below) {
+            // The list has just become shorter.
+            self.scroll_to_selected(ScrollStrategy::Center);
         }
+        self.below = below;
         let count = self.row_count();
         let filter = self.filter_text(cx);
         let titled = count > 0 || self.has_filter();
         let narrow = self.narrow_title(cx);
         #[cfg(feature = "benchmark")]
-        if count > 0 && benchmark::frame(window, &self.scroll, count) {
+        if count > 0 && benchmark::frame(_window, &self.scroll, count) {
             self.act(Action::Refresh, cx);
         }
         let look = look(cx);
         let state = self.state(cx);
         let browser = self.browser.current();
         let hidden = browser.is_some_and(Browser::hidden);
-        let room = self.width / look.wide(1.);
+        let room = self.list_width(cx) / look.wide(1.);
         let sorted = browser.map_or(Column::Name, |b| b.order().column);
         let columns = Columns::fit(room, self.git.is_some(), sorted);
         let marks = browser.map(|b| self.work.read(cx).marks(b.path()));
@@ -961,28 +938,12 @@ impl Render for Explorer {
             clock: Clock::now(),
             marks: marks.unwrap_or_default(),
         };
-        div()
-            .size_full()
+        let list = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
-            .id(("explorer", cx.entity_id()))
-            .map(|d| self.pane_drop(d, cx))
-            // An overlay has the keys while it is open.
-            .when(!self.has_overlay(), |d| {
-                d.track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::key_down))
-            })
-            .map(|d| {
-                let scopes = [Scope::Item, Scope::Folder];
-                commands::handle(d, &scopes, &state, cx, Self::run)
-            })
-            .map(|d| self.filter_edits(d))
-            .when_some(self.item_menu.as_ref(), |d, menu| {
-                d.child(self.item_menu_view(menu, &state, cx))
-            })
-            .bg(rgb(look.list))
-            .text_color(rgb(look.text))
-            .text_size(look.names())
             .when(titled, |d| {
                 d.child(self.headers(columns, narrow, &state, cx))
             })
@@ -1035,11 +996,38 @@ impl Render for Explorer {
                             }),
                         )
                         .track_scroll(self.scroll.clone())
-                        .size_full(),
+                        .flex_1()
+                        .min_h_0(),
                     ),
                 )
+            });
+        let beside = arrange::preview(self.width, look);
+        let preview = self.preview.as_ref();
+        let preview = preview.map(|preview| self.preview_view(preview, beside, cx));
+        div()
+            .size_full()
+            .flex()
+            .when(beside.is_none(), |d| d.flex_col())
+            .id(("explorer", cx.entity_id()))
+            .map(|d| self.pane_drop(d, cx))
+            // An overlay has the keys while it is open.
+            .when(!self.has_overlay(), |d| {
+                d.track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::key_down))
             })
-            .into_any_element()
+            .map(|d| {
+                let scopes = [Scope::Item, Scope::Folder];
+                commands::handle(d, &scopes, &state, cx, Self::run)
+            })
+            .map(|d| self.filter_edits(d))
+            .when_some(self.item_menu.as_ref(), |d, menu| {
+                d.child(self.item_menu_view(menu, &state, cx))
+            })
+            .bg(rgb(look.list))
+            .text_color(rgb(look.text))
+            .text_size(look.names())
+            .child(list)
+            .children(preview)
     }
 }
 
