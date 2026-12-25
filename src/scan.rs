@@ -68,7 +68,7 @@ impl Scan {
                 if fs::symlink_metadata(&path)?.is_symlink() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Нельзя открыть символическую ссылку",
+                        "This folder is a link now. Reload to see what changed.",
                     ));
                 }
                 Self::List(path, hidden).run()
