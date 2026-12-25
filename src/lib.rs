@@ -1,19 +1,35 @@
 #[cfg(target_os = "macos")]
 pub mod operations;
-use std::os::unix::fs::{DirEntryExt, MetadataExt};
-use std::{ffi::OsString, fs, io, path::PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::{borrow::Cow, ffi::OsString, fs, io, path::PathBuf};
 
+mod kinds;
+pub mod order;
 pub mod packages;
+mod read;
 mod scan;
+use order::{Column, Order};
+pub use read::FileKind;
 pub use scan::BackgroundBrowser;
 use scan::Scan;
 
 #[derive(Debug)]
 pub struct Entry {
     pub name: OsString,
-    pub kind: fs::FileType,
+    pub kind: FileKind,
     pub inode: u64,
     pub package: bool,
+    /// Bytes in a file. None for anything else, and until it is known.
+    pub size: Option<u64>,
+    /// Nanoseconds since 1970. None until it is known.
+    pub modified: Option<i64>,
+}
+
+impl Entry {
+    /// The kind in words, such as "Image" or "Folder".
+    pub fn label(&self) -> Cow<'static, str> {
+        kinds::describe(self.kind, self.package, &self.name)
+    }
 }
 
 pub struct Browser {
@@ -21,6 +37,16 @@ pub struct Browser {
     path: PathBuf,
     entries: Vec<Entry>,
     hidden: bool,
+    order: Order,
+    /// Sizes and dates are known.
+    detailed: bool,
+}
+
+/// A folder with more items than this shows names before sizes and dates.
+const LARGE: usize = 2_048;
+
+fn shown(hidden: bool) -> impl Fn(&std::ffi::OsStr) -> bool {
+    move |name| hidden || !name.as_encoded_bytes().starts_with(b".")
 }
 
 impl Browser {
@@ -35,28 +61,29 @@ impl Browser {
         if !directory.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        let mut entries = Vec::new();
-        for item in fs::read_dir(&path)? {
-            let item = item?;
-            let name = item.file_name();
-            if hidden || !name.as_encoded_bytes().starts_with(b".") {
-                let kind = item.file_type()?;
-                entries.push(Entry {
-                    package: kind.is_dir() && packages::is_package(&item.path()),
-                    name,
-                    kind,
-                    inode: item.ino(),
-                });
-            }
-        }
+        let order = order::of(&path);
+        // Sorting by size or date has to wait for them.
+        let needed = matches!(order.column, Column::Size | Column::Modified);
+        let details = read::details(&path, shown(hidden), |count| needed || count <= LARGE)?;
+        let detailed = details.is_some();
+        let items = match details {
+            Some(items) => items,
+            None => read::names(&path, shown(hidden))?,
+        };
+        let mut entries: Vec<_> = items
+            .into_iter()
+            .map(|item| Entry {
+                package: item.kind.is_dir() && packages::is_package(&path.join(&item.name)),
+                name: item.name,
+                kind: item.kind,
+                inode: item.inode,
+                size: item.size,
+                modified: item.modified,
+            })
+            .collect();
         #[cfg(feature = "benchmark")]
         let sort_start = std::time::Instant::now();
-        entries.sort_unstable_by(|a, b| {
-            b.kind
-                .is_dir()
-                .cmp(&a.kind.is_dir())
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        order::sort(&mut entries, order);
         #[cfg(feature = "benchmark")]
         if std::env::var_os("FERRUM_BENCH").is_some() {
             let end = std::time::Instant::now();
@@ -78,6 +105,8 @@ impl Browser {
             path,
             entries,
             hidden,
+            order,
+            detailed,
         })
     }
 
@@ -87,6 +116,17 @@ impl Browser {
 
     pub fn hidden(&self) -> bool {
         self.hidden
+    }
+
+    /// How this listing was sorted.
+    pub fn order(&self) -> Order {
+        self.order
+    }
+
+    /// False while a large folder shows names only. `BackgroundBrowser` adds the
+    /// sizes and dates later.
+    pub fn detailed(&self) -> bool {
+        self.detailed
     }
 
     pub fn entries(&self) -> &[Entry] {

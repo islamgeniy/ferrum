@@ -1,5 +1,21 @@
 # Ferrum • 100,000 entries
 
+## Columns and Finder order
+
+On December 25, 2026, one run on the same Mac measured the list with sizes, dates and names in Finder order. The release build ran in a window that floated above others and could not take the keyboard or mouse. It used the same 100,000-file folder and scrolling as the runs below. All timings are in milliseconds.
+
+| Measurement | Launch | Refresh |
+| --- | ---: | ---: |
+| Names read and sorted | 70.855 | 112.984 |
+| Sort alone | 22.264 | 26.547 |
+| Median scrolling interval | 16.668 | 16.657 |
+| 95th percentile interval | 17.612 | 17.599 |
+| Longest interval | 17.770 | 25.842 |
+
+In the recorded runs below, reading and sorting took 52 to 72 ms with names in byte order and no sizes or dates. The first row appeared 771 ms after launch here, and after 218 to 529 ms in those runs. That includes opening the window. The cause of the difference was not measured. The refresh had one interval in which macOS reported the window as covered.
+
+A folder with more than 2,048 items shows names before it reads sizes and dates. Measured without a window, with the files out of the cache and 5 runs each, the median was 66 ms until the names and 366 ms until the sizes and dates. The version before took 45 ms for names alone. Opening the folder sorted by date took 302 ms, because every date is needed first. Adding the sizes and dates to the listing took 0.5 ms on the main thread.
+
 ## v0.6 scrolling recheck
 
 On December 25, 2026, two more local runs on the same Mac and toolchain also recorded window visibility and a 10 ms heartbeat on the main thread. The code was [9d6a43c](https://github.com/islamgeniy/ferrum/commit/9d6a43c) with that instrumentation added. The one-minute load average was 7.3 before the first run and 6.4 before the second, on 8 cores. All timings are in milliseconds.

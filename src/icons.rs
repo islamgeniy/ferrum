@@ -32,6 +32,8 @@ icons! {
     Error r#"<circle cx="8" cy="8" r="6"/><path d="M8 4.7v4M8 11v.1"/>"#
     Done r#"<circle cx="8" cy="8" r="6"/><path d="m5.3 8.2 1.9 1.9 3.5-3.9"/>"#
     Running r#"<path d="M8 2.2A5.8 5.8 0 1 1 2.2 8"/>"#
+    Ascending r#"<path d="m5 9.5 3-3 3 3"/>"#
+    Descending r#"<path d="m5 6.5 3 3 3-3"/>"#
     Prompt r#"<path d="m5.5 4 4 4-4 4"/>"#
     File r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/>"#
     Text r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/><path d="M5.7 8.2h4.6M5.7 10.8h4.6"/>"#

@@ -32,6 +32,17 @@ The bar at the bottom shows one thing at a time, the most important first: an er
 
 Colors follow the light or dark setting of macOS. ⌘+ and ⌘− change the text size in five steps, and ⌘0 returns to the default. The size applies until you quit. In a narrow list, a long name is shortened in the middle so that its extension stays visible.
 
+## Columns and order
+
+A list shows the size, date and kind of each item as far as there is room. Narrow lists drop the kind first, then the time of day, then the size. Folders have no size.
+
+Click a column title to sort by it, and click again to turn the order around. ⌃⌘1, ⌃⌘2, ⌃⌘5 and ⌃⌘6 sort by name, kind, date and size, as in Finder. The selected item stays selected.
+
+- By name and by kind, folders come first. Names compare as in Finder, so `file 2` comes before `file 10`.
+- By date and by size, folders and files mix, with the newest or largest at the top. Downloads starts with the newest.
+
+Each folder keeps its order until you quit Ferrum. A folder with more than about 2,000 items shows names at once and fills in sizes and dates a moment later. Sorting it by size or date waits for them.
+
 ## Tabs and split view
 
 | Shortcut | Action |
@@ -131,7 +142,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, palette, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, palette, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 
