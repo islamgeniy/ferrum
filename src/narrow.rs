@@ -360,16 +360,23 @@ impl Explorer {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
-    /// Let the Edit menu act on the text of the filter and select items.
+    /// Text from the clipboard goes into the filter, if there is one.
+    pub(super) fn paste_into_filter(&mut self, cx: &mut Context<Self>) -> bool {
+        self.filter_key(&commands::parse("cmd-v"), cx)
+    }
+
+    /// Let the Edit menu select, copy and paste files. Cut is for the text of the
+    /// filter.
     pub(super) fn list_edits<E: InteractiveElement>(&self, view: E, cx: &mut Context<Self>) -> E {
         if self.has_overlay() {
             return view;
         }
-        let view = view.on_action(cx.listener(|this, _: &menu::SelectAll, _, cx| {
-            this.select_all(cx);
-        }));
+        let view = view
+            .on_action(cx.listener(|this, _: &menu::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &menu::Copy, _, cx| this.copy_files(cx)))
+            .on_action(cx.listener(|this, _: &menu::Paste, _, cx| this.paste(cx)));
         match &self.narrow.filter {
-            Some(filter) => field::clipboard(view, &filter.field),
+            Some(filter) => field::cuts(view, &filter.field),
             None => view,
         }
     }

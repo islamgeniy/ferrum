@@ -8,9 +8,9 @@ use std::{cell::OnceCell, fs, os::unix::fs::MetadataExt, sync::Arc};
 type Id = (u64, u64);
 
 #[derive(Clone)]
-struct Destination {
-    path: PathBuf,
-    id: Id,
+pub(super) struct Destination {
+    pub(super) path: PathBuf,
+    pub(super) id: Id,
 }
 
 impl Source {
@@ -44,7 +44,7 @@ impl Source {
     }
 }
 
-enum Incoming {
+pub(super) enum Incoming {
     Internal(Arc<[Source]>),
     External(Vec<PathBuf>),
 }
@@ -94,10 +94,11 @@ fn target(element: Stateful<Div>, to: Destination, cx: &mut Context<Explorer>) -
         .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
         .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
             let sources = dragged.all(cx);
-            this.receive_drop(Incoming::Internal(sources), folder.clone(), cx);
+            this.receive("Drop", Incoming::Internal(sources), folder.clone(), cx);
         }))
         .on_drop(cx.listener(move |this, source: &ExternalPaths, _, cx| {
-            this.receive_drop(Incoming::External(source.paths().to_vec()), to.clone(), cx);
+            let paths = source.paths().to_vec();
+            this.receive("Drop", Incoming::External(paths), to.clone(), cx);
         }))
 }
 
@@ -177,7 +178,14 @@ impl Explorer {
         cx.notify();
     }
 
-    fn receive_drop(&mut self, incoming: Incoming, to: Destination, cx: &mut Context<Self>) {
+    /// Items were dropped or pasted. Show the second step of a copy.
+    pub(super) fn receive(
+        &mut self,
+        what: &'static str,
+        incoming: Incoming,
+        to: Destination,
+        cx: &mut Context<Self>,
+    ) {
         if self.mutations_disabled() {
             return;
         }
@@ -214,7 +222,7 @@ impl Explorer {
                         };
                         this.confirm(transfer, folder, String::new(), cx);
                     }
-                    Err(error) => this.error = Some(recovery::describe("Drop", &error)),
+                    Err(error) => this.error = Some(recovery::describe(what, &error)),
                 }
                 cx.notify();
             });

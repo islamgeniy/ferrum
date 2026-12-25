@@ -1,6 +1,6 @@
 //! macOS file operations. Run on a worker after the user confirms the request.
 use objc2::rc::{autoreleasepool, Retained};
-use objc2_foundation::{NSError, NSFileManager, NSURL};
+use objc2_foundation::{NSError, NSFileManager, NSString, NSURL};
 use std::{
     ffi::CString,
     fs, io,
@@ -171,7 +171,9 @@ impl Operation {
                 } else {
                     manager.moveItemAtURL_toURL_error(&source_url, &target_url)
                 }
-                .map_err(native_error)
+                .map_err(native_error)?;
+                keep_spelling(&target);
+                Ok(())
             }
             Self::Trash(path) => trash(path, |resolved| verify(resolved, None)).map(drop),
         })
@@ -241,6 +243,19 @@ fn transfer(from: &Path, to: &Path, rename: bool) -> io::Result<(PathBuf, PathBu
         }
     }
     Ok((from, to))
+}
+
+/// Foundation takes accents apart in the name of a copy. Put them back. Both
+/// spellings find the item on a Mac, so it is fine if this does not work.
+fn keep_spelling(target: &Path) {
+    let name = target.file_name().and_then(|name| name.to_str());
+    if let Some(name) = name.filter(|name| !name.is_ascii()) {
+        let apart = NSString::from_str(name).decomposedStringWithCanonicalMapping();
+        let apart = apart.to_string();
+        if apart != name {
+            let _ = rename_exclusive(&target.with_file_name(apart), target);
+        }
+    }
 }
 
 fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
@@ -467,6 +482,30 @@ mod tests {
         fs::create_dir(&folder)?;
         assert!(NewFile(target.clone()).run_checked(id, None).is_err());
         assert!(!target.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn copies_and_moves_keep_the_spelling_of_a_name() -> io::Result<()> {
+        let root = Fixture::new("accents")?;
+        // An accent can be part of the letter or stand after it.
+        for (i, name) in ["caf\u{e9}", "cafe\u{301}"].into_iter().enumerate() {
+            let folder = |kind: &str| root.0.join(format!("{kind}{i}"));
+            for kind in ["from", "copy", "move"] {
+                fs::create_dir(folder(kind))?;
+            }
+            let from = folder("from").join(name);
+            fs::create_dir(&from)?;
+            fs::write(from.join(name), "text")?;
+            Copy(from.clone(), folder("copy").join(name)).run()?;
+            Move(from, folder("move").join(name)).run()?;
+            // The same goes for what is inside a folder.
+            for within in [folder("copy"), folder("copy").join(name), folder("move")] {
+                let items: Vec<_> = fs::read_dir(&within)?.collect::<io::Result<_>>()?;
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].file_name(), name, "{}", within.display());
+            }
+        }
         Ok(())
     }
 

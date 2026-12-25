@@ -182,6 +182,7 @@ Select one or more items and use a shortcut, the right-click menu or ⌘K.
 | ⌘N / ⇧⌘N | Create a file / folder in the current directory |
 | ⌘Return | Rename the selected item in place |
 | ⌘D / ⇧⌘M | Copy / move to another folder, in two steps |
+| ⌘C / ⌘V | Put files on the clipboard / paste them into this folder |
 | ⌘Delete | Confirm sending the selection to the macOS Trash |
 
 A copy or move first asks for the folder. The list starts with the folder in the other pane, which its header marks as **Copy target**, then has your pinned and recent folders. Type to find another one, or choose **Browse…** for the macOS panel. ⌥Return only looks at the folder in the other pane.
@@ -190,11 +191,13 @@ The second step shows both full paths and checks whether the name is free. Press
 
 Once you confirm a copy or move, you can go on working in any tab. The bar shows what is running and for how long, and then the result. A finished change never moves your selection, scrolls the list or closes a search. New items are marked **Arrived** or **New** in the date column until you move the selection there. Press ⌘J or **Show** to go to the last result. If its folder is not open, it opens in the other pane.
 
+⌘C puts the selected items on the clipboard, where Finder can paste them too. ⌘V pastes files that were copied in Ferrum, Finder or another app. It shows the second step of a copy first, so nothing is written before you confirm. If the clipboard has text and a filter is open, ⌘V puts the text into the filter. Files are not cut. Use ⇧⌘M to move them.
+
 Before several items are changed, each one is checked again. If one of them was replaced in the meantime, nothing happens to any of them. The items are then changed one after another. If one fails, the rest are not started, and the bar lists what was copied, moved or trashed and what was not.
 
 Several changes can run at once, but never on the same item, on items inside it or on a folder around it. Such a command says what it is waiting for. An item that is still being copied does not appear in lists or in search. If you close the window or quit while something is running, Ferrum closes once it is done. A key press or click keeps it open, and so does a failure.
 
-Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After items are moved away or sent to Trash, the next item is selected. A symlink is handled as a link. Trash has no permanent deletion fallback.
+Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name, with its accents stored the same way, and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After items are moved away or sent to Trash, the next item is selected. A symlink is handled as a link. Trash has no permanent deletion fallback.
 
 The Trash question names the items, or the first ten of them and how many more there are. It starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
 

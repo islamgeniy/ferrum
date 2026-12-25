@@ -23,6 +23,8 @@ mod arrange;
 #[path = "../bar.rs"]
 mod bar;
 use bar::Notice;
+#[path = "../clipboard.rs"]
+mod clipboard;
 #[path = "../columns.rs"]
 mod columns;
 use columns::{Beside, Clock, Columns};
@@ -689,12 +691,12 @@ impl Explorer {
         if key.modifiers.platform {
             match key.key.as_str() {
                 "a" if !key.modifiers.shift => self.select_all(cx),
-                "v" if self.has_filter() => {
-                    self.filter_key(key, cx);
-                }
-                "c" | "x" if !key.modifiers.shift => {
-                    self.notice =
-                        Some(Notice::note("Files are copied with ⌘D and moved with ⇧⌘M."));
+                "c" if !key.modifiers.shift && !held => self.copy_files(cx),
+                "v" if !key.modifiers.shift && !held => self.paste(cx),
+                "c" | "v" => {}
+                "x" if !key.modifiers.shift => {
+                    let text = "Files are not cut. ⇧⌘M moves them.";
+                    self.notice = Some(Notice::note(text));
                     cx.notify();
                 }
                 _ => return false,
