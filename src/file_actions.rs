@@ -1,6 +1,6 @@
 use super::{
     transfer::{Source, Transfer},
-    work::Request,
+    work::{Request, Step},
     *,
 };
 use ferrum::operations::Operation;
@@ -35,50 +35,61 @@ impl Edit {
     }
 }
 
+/// Items with the identities they have now, in the folder on screen.
 struct Selection {
     directory: PathBuf,
     id: (u64, u64),
-    source: Option<(PathBuf, u64)>,
+    sources: Vec<Source>,
 }
 
 impl Selection {
-    fn capture(browser: &Browser, index: usize, edit: Edit) -> Option<Self> {
-        let source = if edit.creates() {
-            None
-        } else {
-            let entry = browser.entries().get(index)?;
-            Some((browser.path().join(&entry.name), entry.inode))
+    fn capture<'a>(browser: &Browser, items: impl Iterator<Item = &'a Entry>) -> Self {
+        let source = |entry: &Entry| Source {
+            path: browser.path().join(&entry.name),
+            parent: browser.directory_id,
+            inode: entry.inode,
         };
-        Some(Self {
+        Self {
             directory: browser.path().into(),
             id: browser.directory_id,
-            source,
-        })
+            sources: items.map(source).collect(),
+        }
     }
 
-    /// What to do once `target` is known. None if nobody confirmed it.
-    fn request(self, edit: Edit, target: Option<PathBuf>) -> io::Result<Option<Request>> {
+    /// Create or rename an item. `target` is None if nobody confirmed it.
+    fn name(self, edit: Edit, target: Option<PathBuf>) -> io::Result<Option<Request>> {
         let Some(path) = target else {
             return Ok(None);
         };
-        let (source, inode) = match self.source {
-            Some((source, inode)) => (Ok(source), Some(inode)),
-            None => (Err(io::Error::other("Select an item first")), None),
-        };
+        let source = self.sources.into_iter().next();
+        let inode = source.as_ref().map(|source| source.inode);
+        let source = source.map(|source| source.path);
+        let source = source.ok_or_else(|| io::Error::other("Select an item first"));
         let operation = match edit {
             Edit::File => Operation::NewFile(path),
             Edit::Folder => Operation::NewFolder(path),
-            Edit::Rename => Operation::Rename(source?, path),
-            Edit::Copy => Operation::Copy(source?, path),
-            Edit::Move => Operation::Move(source?, path),
-            Edit::Trash => Operation::Trash(source?),
+            _ => Operation::Rename(source?, path),
         };
         Ok(Some(Request {
-            operation,
-            directory_id: self.id,
-            inode,
+            steps: vec![Step {
+                operation,
+                directory_id: self.id,
+                inode,
+            }],
             destination_id: None,
         }))
+    }
+
+    fn trash(self) -> Request {
+        let step = |source: Source| Step {
+            operation: Operation::Trash(source.path),
+            directory_id: source.parent,
+            inode: Some(source.inode),
+        };
+        Request {
+            steps: self.sources.into_iter().map(step).collect(),
+            destination_id: None,
+        }
     }
 }
 
@@ -114,44 +125,41 @@ impl Explorer {
         if self.mutations_disabled() {
             return;
         }
-        let Some(selection) = self
-            .browser
-            .current()
-            .filter(|_| edit.creates() || (self.selected_entry().is_some() && !self.has_several()))
-            .and_then(|b| Selection::capture(b, self.selected, edit))
-        else {
+        let Some(folder) = self.browser.current() else {
             return;
         };
-        if let (Edit::Copy | Edit::Move, Some((path, inode))) = (edit, &selection.source) {
-            let transfer = Transfer {
-                source: Source {
-                    path: path.clone(),
-                    parent: selection.id,
-                    inode: *inode,
-                },
-                moves: edit == Edit::Move,
-            };
-            return self.open_chooser(transfer, "", cx);
+        let items = self.selection().filter(|_| !edit.creates());
+        let selection = Selection::capture(folder, items);
+        match (edit, selection.sources.len()) {
+            (Edit::File | Edit::Folder, _) | (Edit::Rename, 1) => {}
+            // One name for several items makes no sense.
+            (Edit::Rename, _) | (_, 0) => return,
+            (Edit::Copy | Edit::Move, _) => {
+                let transfer = Transfer {
+                    sources: selection.sources.into(),
+                    moves: edit == Edit::Move,
+                };
+                return self.open_chooser(transfer, "", cx);
+            }
+            (Edit::Trash, _) => {}
         }
         self.busy = true;
         self.error = None;
         self.notice = None;
         cx.notify();
-        let source = selection
-            .source
-            .as_ref()
-            .map(|(p, _)| p.clone())
-            .unwrap_or_default();
         cx.spawn(async move |view, cx| {
             let result = async {
-                let target = if edit == Edit::Trash {
-                    let answer = trash_dialog::ask(&display(source.as_os_str()))?;
-                    (answer.recv().await == Ok(true)).then_some(source)
-                } else {
-                    let name = source.file_name().and_then(OsStr::to_str).unwrap_or("");
-                    name_dialog(edit, name)?.map(|name| selection.directory.join(name))
-                };
-                selection.request(edit, target)
+                if edit == Edit::Trash {
+                    let names = selection.sources.iter().map(Source::name);
+                    let answer = trash_dialog::ask(&names.collect::<Vec<_>>())?;
+                    let yes = answer.recv().await == Ok(true);
+                    return Ok(yes.then(|| selection.trash()));
+                }
+                let source = selection.sources.first();
+                let name = source.and_then(|source| source.path.file_name()?.to_str());
+                let name = name_dialog(edit, name.unwrap_or(""))?;
+                let target = name.map(|name| selection.directory.join(name));
+                selection.name(edit, target)
             }
             .await;
             let _ = view.update(cx, |this, cx| this.answered(edit.label(), result, cx));
@@ -171,10 +179,11 @@ impl Explorer {
         match result {
             Ok(Some(request)) => {
                 let origin = cx.weak_entity();
-                let operation = &request.operation;
-                for path in [operation.source(), operation.target()] {
-                    if let Some(folder) = path.and_then(Path::parent) {
-                        state::used(folder, cx);
+                if let Some(Step { operation, .. }) = request.steps.first() {
+                    for path in [operation.source(), operation.target()] {
+                        if let Some(folder) = path.and_then(Path::parent) {
+                            state::used(folder, cx);
+                        }
                     }
                 }
                 let started = self.work.update(cx, |w, cx| w.start(request, origin, cx));
@@ -195,7 +204,20 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, sync::atomic::AtomicUsize};
+
+    fn capture(listing: &Browser, names: &[&str]) -> Selection {
+        let items = listing.entries().iter();
+        let chosen = items.filter(|e| names.iter().any(|name| e.name == *name));
+        Selection::capture(listing, chosen)
+    }
+
+    /// Run it, and say whether everything worked.
+    fn run(request: Request) -> bool {
+        let count = AtomicUsize::new(0);
+        let ended = format!("{:?}", request.run(&count));
+        ended.contains("failure: None")
+    }
 
     #[test]
     fn cancelled_dialogs_never_mutate_and_stale_selection_is_rejected() -> io::Result<()> {
@@ -205,27 +227,40 @@ mod tests {
         let original = root.join("sample");
         fs::write(&original, b"original")?;
         let listing = Browser::open(root.clone())?;
-        for edit in [
-            Edit::File,
-            Edit::Folder,
-            Edit::Rename,
-            Edit::Copy,
-            Edit::Move,
-            Edit::Trash,
-        ] {
-            let request = Selection::capture(&listing, 0, edit).unwrap();
-            assert!(request.request(edit, None)?.is_none());
+        for edit in [Edit::File, Edit::Folder, Edit::Rename] {
+            assert!(capture(&listing, &["sample"]).name(edit, None)?.is_none());
             assert_eq!(fs::read(&original)?, b"original");
             assert_eq!(fs::read_dir(&root)?.count(), 1);
         }
-        let request = Selection::capture(&listing, 0, Edit::Rename).unwrap();
+        let rename = capture(&listing, &["sample"]);
+        let trash = capture(&listing, &["sample"]).trash();
         fs::rename(&original, root.join("saved"))?;
         fs::write(&original, b"replacement")?;
         let target = Some(root.join("other"));
-        let request = request.request(Edit::Rename, target)?.unwrap();
-        assert!(request.run().is_err());
+        assert!(!run(rename.name(Edit::Rename, target)?.unwrap()));
+        assert!(!run(trash));
         assert_eq!(fs::read(&original)?, b"replacement");
         assert!(!root.join("other").exists());
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn nothing_goes_to_the_trash_if_one_item_was_replaced() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("ferrum-together-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        for name in ["a", "b", "c", "other"] {
+            fs::write(root.join(name), name)?;
+        }
+        let listing = Browser::open(root.clone())?;
+        let selection = capture(&listing, &["a", "b", "c"]);
+        fs::rename(root.join("other"), root.join("c"))?;
+        let request = selection.trash();
+        assert_eq!(request.steps.len(), 3);
+        assert!(!run(request));
+        for name in ["a", "b", "c"] {
+            assert!(root.join(name).exists(), "{name}");
+        }
         fs::remove_dir_all(root)
     }
 
@@ -234,28 +269,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ferrum-confirm-{}", std::process::id()));
         fs::create_dir(&root)?;
         let root = root.canonicalize()?;
-        let apply = |edit, name: &str, destination: &str| -> io::Result<()> {
+        let apply = |edit, name: &str, target: &str| -> io::Result<bool> {
             let listing = Browser::open(root.clone())?;
-            let index = listing
-                .entries()
-                .iter()
-                .position(|e| e.name == name)
-                .unwrap_or(0);
-            let request = Selection::capture(&listing, index, edit).unwrap();
-            let target = root.join(destination);
-            request.request(edit, Some(target))?.unwrap().run()
+            let names: &[&str] = if name.is_empty() { &[] } else { &[name] };
+            let request = capture(&listing, names).name(edit, Some(root.join(target)))?;
+            Ok(run(request.unwrap()))
         };
-        apply(Edit::File, "", "sample")?;
-        apply(Edit::Folder, "", "folder")?;
+        assert!(apply(Edit::File, "", "sample")?);
+        assert!(apply(Edit::Folder, "", "folder")?);
         fs::write(root.join("sample"), "data")?;
-        apply(Edit::Rename, "sample", "new")?;
-        apply(Edit::Copy, "new", "folder/new")?;
-        assert!(apply(Edit::Move, "new", "folder/new").is_err());
-        apply(Edit::Rename, "new", "moved")?;
-        apply(Edit::Move, "moved", "folder/moved")?;
-        assert_eq!(fs::read(root.join("folder/new"))?, b"data");
-        assert_eq!(fs::read(root.join("folder/moved"))?, b"data");
-        assert!(!root.join("moved").exists());
+        assert!(apply(Edit::Rename, "sample", "new")?);
+        assert!(!apply(Edit::Rename, "new", "folder")?);
+        assert!(!apply(Edit::Rename, "new", "folder/new")?);
+        assert_eq!(fs::read(root.join("new"))?, b"data");
+        assert!(apply(Edit::Rename, "", "new").is_err());
         fs::remove_dir_all(root)
     }
 }

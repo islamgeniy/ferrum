@@ -64,7 +64,7 @@ pub(super) struct Beside {
     pub(super) columns: Columns,
     pub(super) clock: Clock,
     /// Items that just appeared, by name.
-    pub(super) marks: Vec<(std::ffi::OsString, &'static str)>,
+    pub(super) marks: std::rc::Rc<work::Marks>,
 }
 
 impl Beside {
@@ -106,8 +106,7 @@ impl Beside {
         }
         if columns.modified {
             let cell = cell(columns.modified_width());
-            let mark = self.marks.iter().find(|(name, _)| *name == entry.name);
-            cells.push(if let Some(&(_, text)) = mark {
+            cells.push(if let Some(&text) = self.marks.get(&entry.name) {
                 let color = if active { look.sel_text } else { look.ok };
                 cell.flex()
                     .items_center()

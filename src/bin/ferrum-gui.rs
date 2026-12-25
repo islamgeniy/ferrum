@@ -291,7 +291,7 @@ impl Explorer {
             .map(|position| position.filtered(self.has_filter()));
         let row = self.row_of(self.selected);
         let top = self.top_row(cx);
-        let known = self.several.known(self.browser.current());
+        let known = self.several.known(self.selected, self.browser.current());
         let Some(result) = self.browser.poll() else {
             if self.browser.poll_details() {
                 cx.notify();
@@ -416,7 +416,7 @@ impl Explorer {
         // A folder that cannot be read is stale now, and the bar says so.
         if let (Ok(()), Some(current)) = (result, self.browser.current()) {
             let landing = history::landing_row(position.as_ref(), None, current);
-            let count = known.len();
+            let count = known.count();
             self.select_known(known, landing);
             let menu = self.item_menu.take();
             self.listing_changed(true, cx);

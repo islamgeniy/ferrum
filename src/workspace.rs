@@ -247,11 +247,7 @@ impl Workspace {
         for tab in tabs {
             let affected = tab.read(cx).browser.current().is_some_and(|folder| {
                 let path = folder.path();
-                event.folders.iter().any(|folder| folder == path)
-                    || event
-                        .gone
-                        .as_ref()
-                        .is_some_and(|gone| path.starts_with(gone))
+                event.folders.contains(path) || event.gone.iter().any(|gone| path.starts_with(gone))
             });
             if affected {
                 tab.update(cx, |view, cx| view.refresh_quietly(cx));
@@ -1058,7 +1054,7 @@ impl Workspace {
             return bar.child(
                 line.child(icon(Icon::Running, 14., look.accent))
                     .child(doing)
-                    .child(name(item))
+                    .child(name(&item))
                     .when_some(place.filter(|_| wide), |d, place| {
                         d.child(format!("to {place}"))
                     })

@@ -62,7 +62,7 @@ The bar says how many items are selected and how large the files among them are.
 
 An item that the filter hides leaves the selection and does not come back when the filter goes. Neither does one that was renamed, replaced or removed in the meantime, and no other item takes its place. Opening another folder starts with one item.
 
-Copy, Move, Rename, Trash and the other commands for an item still work on one at a time. With several selected they do nothing and say so, and a drag does not start on them.
+Copy, Move and Trash act on all selected items. Rename, Open and the other commands for an item work on one at a time. With several selected they do nothing and say so, and a drag does not start on them.
 
 ## Find a name in the list
 
@@ -175,7 +175,7 @@ Drag one file, link or folder from Finder or a Ferrum row onto a folder row, or 
 
 ## File actions on macOS
 
-Select one item and use a shortcut, the right-click menu or ⌘K.
+Select one or more items and use a shortcut, the right-click menu or ⌘K.
 
 | Shortcut | Action |
 | --- | --- |
@@ -186,15 +186,17 @@ Select one item and use a shortcut, the right-click menu or ⌘K.
 
 A copy or move first asks for the folder. The list starts with the folder in the other pane, which its header marks as **Copy target**, then has your pinned and recent folders. Type to find another one, or choose **Browse…** for the macOS panel. ⌥Return only looks at the folder in the other pane.
 
-The second step shows both full paths and checks whether the name is free. Press Return to start, or ⌘D to choose another folder. Holding Return in the first step never starts anything, and neither does a double-click. The destination is checked again when you confirm. If the other pane is still loading or its folder is unavailable, the command says so instead.
+The second step shows both full paths and checks whether the name is free. Press Return to start, or ⌘D to choose another folder. Holding Return in the first step never starts anything, and neither does a double-click. The destination is checked again when you confirm. With several items it shows the folders, the names and the size. One name that is taken blocks all of them, and the message says which. If the other pane is still loading or its folder is unavailable, the command says so instead.
 
 Once you confirm a copy or move, you can go on working in any tab. The bar shows what is running and for how long, and then the result. A finished change never moves your selection, scrolls the list or closes a search. New items are marked **Arrived** or **New** in the date column until you move the selection there. Press ⌘J or **Show** to go to the last result. If its folder is not open, it opens in the other pane.
 
+Before several items are changed, each one is checked again. If one of them was replaced in the meantime, nothing happens to any of them. The items are then changed one after another. If one fails, the rest are not started, and the bar lists what was copied, moved or trashed and what was not.
+
 Several changes can run at once, but never on the same item, on items inside it or on a folder around it. Such a command says what it is waiting for. An item that is still being copied does not appear in lists or in search. If you close the window or quit while something is running, Ferrum closes once it is done. A key press or click keeps it open, and so does a failure.
 
-Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After an item is moved away or sent to Trash, the selection stays at the same row. A symlink is handled as a link. Trash has no permanent deletion fallback.
+Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After items are moved away or sent to Trash, the next item is selected. A symlink is handled as a link. Trash has no permanent deletion fallback.
 
-The Trash question starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
+The Trash question names the items, or the first ten of them and how many more there are. It starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
 
 The app checks the selected item and its parent again before acting. Concurrent changes can still race path-based macOS calls. Avoid changing the same item in another app during an operation. If a large transfer fails, inspect both folders before retrying.
 

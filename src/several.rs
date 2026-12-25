@@ -20,8 +20,21 @@ struct Range {
     kept: Vec<usize>,
 }
 
-/// The names and inodes of selected items, to find them in another listing.
-pub(super) type Known = HashMap<OsString, u64>;
+/// Selected items, to find them in another listing.
+#[derive(Default)]
+pub(super) struct Known {
+    /// Names and inodes. Empty while one item is selected.
+    items: HashMap<OsString, u64>,
+    cursor: Option<(OsString, u64)>,
+    /// The row of the cursor once all of them have left the list.
+    row: usize,
+}
+
+impl Known {
+    pub(super) fn count(&self) -> usize {
+        self.items.len()
+    }
+}
 
 /// The entries from one to another, in either direction. `rows` are those that a
 /// filter shows, if there is one.
@@ -111,22 +124,40 @@ impl Several {
         next
     }
 
-    pub(super) fn known(&self, listing: Option<&Browser>) -> Known {
+    pub(super) fn known(&self, cursor: usize, listing: Option<&Browser>) -> Known {
         let entries = listing.map_or(&[][..], Browser::entries);
-        let all = self.all.iter().filter_map(|&entry| entries.get(entry));
-        all.map(|entry| (entry.name.clone(), entry.inode)).collect()
+        let identity = |&entry: &usize| {
+            let entry = entries.get(entry)?;
+            Some((entry.name.clone(), entry.inode))
+        };
+        if self.all.is_empty() {
+            return Known::default();
+        }
+        Known {
+            items: self.all.iter().filter_map(identity).collect(),
+            cursor: identity(&cursor),
+            row: cursor - self.all.partition_point(|&entry| entry < cursor),
+        }
     }
 
     /// Find the same items in a new listing. One that was renamed, replaced or
     /// removed is no longer selected, and nothing takes its place. `landing` is
     /// where the cursor would be without them. Returns the new cursor.
     pub(super) fn find(&mut self, known: Known, landing: usize, entries: &[Entry]) -> usize {
-        let same = |entry: &Entry| known.get(&entry.name) == Some(&entry.inode);
-        self.all = match known.is_empty() {
-            true => Vec::new(),
-            false => (0..entries.len()).filter(|&i| same(&entries[i])).collect(),
-        };
-        let next = self.nearest(landing).unwrap_or(landing);
+        let same = |entry: &Entry| known.items.get(&entry.name) == Some(&entry.inode);
+        let all = (0..entries.len()).filter(|&i| known.count() > 0 && same(&entries[i]));
+        self.all = all.collect();
+        let next = self.nearest(landing).unwrap_or_else(|| {
+            // All of them left, so the rows above the cursor moved up.
+            let there = entries.get(landing);
+            let gone = known.cursor.as_ref().is_some_and(|(name, inode)| {
+                there.is_none_or(|entry| entry.name != *name && entry.inode != *inode)
+            });
+            match gone {
+                true => known.row.min(entries.len().saturating_sub(1)),
+                false => landing,
+            }
+        });
         let all = std::mem::take(&mut self.all);
         self.set(all);
         next
@@ -135,25 +166,32 @@ impl Several {
 
 /// How many items these are and how large they are, for the bar.
 pub(super) fn summary<'a>(items: impl Iterator<Item = &'a Entry>) -> (String, String) {
-    let (mut count, mut size) = (0, None);
-    let (mut folders, mut waiting) = (false, false);
-    for item in items {
+    let (mut count, mut waiting) = (0, false);
+    let size = weigh(items.map(|item| {
         count += 1;
-        folders |= item.kind.is_dir();
-        if item.kind.is_file() {
-            waiting |= item.size.is_none();
-            let more = item.size.unwrap_or(0);
-            size = Some(size.unwrap_or(0_u64).saturating_add(more));
+        waiting |= item.kind.is_file() && item.size.is_none();
+        (item.kind.is_dir(), item.size)
+    }));
+    let count = format!("{} selected", bar::items(count));
+    // A sum that is still growing is no answer.
+    (count, size.filter(|_| !waiting).unwrap_or_default())
+}
+
+/// How large the files among these are. Each item says whether it is a folder,
+/// which has no size of its own, and how many bytes a file has.
+pub(super) fn weigh(items: impl Iterator<Item = (bool, Option<u64>)>) -> Option<String> {
+    let (mut sum, mut folders) = (None, false);
+    for (folder, size) in items {
+        folders |= folder;
+        if let Some(size) = size {
+            sum = Some(sum.unwrap_or(0_u64).saturating_add(size));
         }
     }
-    // A folder has no size of its own. A sum that is still growing is no answer.
-    let size = size.filter(|_| !waiting).map(columns::bytes);
-    let size = size.map(|size| match folders {
+    let size = columns::bytes(sum?);
+    Some(match folders {
         true => format!("{size} without folders"),
         false => size,
-    });
-    let count = format!("{} selected", bar::items(count));
-    (count, size.unwrap_or_default())
+    })
 }
 
 impl Explorer {
@@ -329,7 +367,7 @@ mod tests {
         }
         let before = Browser::open(root.clone())?;
         let mut several = picked(&[0, 1, 2, 4]);
-        let known = |several: &Several| several.known(Some(&before));
+        let known = |several: &Several, cursor| several.known(cursor, Some(&before));
         // One is removed, one is replaced and one gets a new name.
         std::fs::remove_file(root.join("a"))?;
         std::fs::write(root.join("new"), "")?;
@@ -342,19 +380,46 @@ mod tests {
             names.collect()
         };
         assert_eq!(names(&[0, 1, 2, 3]), ["b", "c", "c link", "d"]);
-        let selected = known(&several);
+        let selected = known(&several, 1);
         // Only c is left, and the cursor goes there from its replaced neighbor.
         assert_eq!(several.find(selected, 0, after.entries()), 1);
         assert!(several.all.is_empty());
         several = picked(&[2, 3, 5]);
-        let selected = known(&several);
+        let selected = known(&several, 2);
         assert_eq!(several.find(selected, 1, after.entries()), 1);
         assert_eq!(names(&several.all), ["c", "d", "f"]);
-        // Nothing is left: the cursor lands where it does for one item.
+        // Nothing is left. A replaced item keeps the cursor, as it does alone.
         several = picked(&[0, 1]);
-        let selected = known(&several);
-        assert_eq!(several.find(selected, 3, after.entries()), 3);
+        let selected = known(&several, 1);
+        assert_eq!(several.find(selected, 0, after.entries()), 0);
         assert!(several.all.is_empty());
+        std::fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn the_cursor_goes_to_the_item_after_those_that_left() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("ferrum-left-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            std::fs::write(root.join(name), "")?;
+        }
+        let before = Browser::open(root.clone())?;
+        let known = |all: &[usize], cursor| picked(all).known(cursor, Some(&before));
+        for name in ["b", "c", "d"] {
+            std::fs::remove_file(root.join(name))?;
+        }
+        let after = Browser::open(root.clone())?;
+        // a, e, f are left. The next one is e, from both ends of the selection.
+        for cursor in [1, 3] {
+            let known = known(&[1, 2, 3], cursor);
+            let next = Several::default().find(known, cursor.min(2), after.entries());
+            assert_eq!(after.entries()[next].name, "e");
+        }
+        std::fs::remove_file(root.join("e"))?;
+        std::fs::remove_file(root.join("f"))?;
+        let last = Browser::open(root.clone())?;
+        let known = known(&[1, 2, 3, 4, 5], 5);
+        assert_eq!(Several::default().find(known, 0, last.entries()), 0);
         std::fs::remove_dir_all(root)
     }
 

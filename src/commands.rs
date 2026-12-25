@@ -133,7 +133,8 @@ pub(super) struct State {
     order: Option<Order>,
     /// The selected item. With several, the one at the cursor.
     item: Option<(String, Kind)>,
-    several: bool,
+    /// How many items are selected, or 0 if it is only that one.
+    several: usize,
     parent: Option<String>,
     back: Option<String>,
     forward: Option<String>,
@@ -173,8 +174,13 @@ impl State {
         self.beside_waits.is_none()
     }
 
-    pub(super) fn item_name(&self) -> Option<&str> {
-        self.item.as_ref().map(|(name, _)| name.as_str())
+    /// The name of the selected item, or how many there are.
+    pub(super) fn item_name(&self) -> Option<String> {
+        let (name, _) = self.item.as_ref()?;
+        Some(match self.several {
+            0 => name.clone(),
+            count => bar::items(count),
+        })
     }
 }
 
@@ -269,8 +275,9 @@ impl Id {
         let Some((_, kind)) = state.item else {
             return Some("Select an item");
         };
-        // The preview shows the item at the cursor. The others act on one item.
-        if state.several && self != Preview {
+        // The preview shows the item at the cursor.
+        let together = matches!(self, CopyTo | MoveTo | Trash | Preview);
+        if state.several > 0 && !together {
             return Some("Select one item");
         }
         match (self, kind) {
@@ -297,21 +304,22 @@ impl Id {
             .item
             .clone()
             .unwrap_or_else(|| ("the selected item".into(), Kind::Other));
+        let all = state.item_name().unwrap_or_else(|| item.clone());
         match self {
             Open if matches!(kind, Kind::File | Kind::Package) => {
                 format!("Open {item} in its default app")
             }
             Open => format!("Open {item}"),
             OpenBeside => format!("Open {item} in the other pane. The focus stays here"),
-            CopyTo => format!("Choose a folder for a copy of {item}"),
-            MoveTo => format!("Choose a folder to move {item} to"),
+            CopyTo => format!("Choose a folder for a copy of {all}"),
+            MoveTo => format!("Choose a folder to move {all} to"),
             Rename => format!("Ask for a new name for {item}"),
             Preview if state.previewing => "Close the preview".into(),
             Preview => format!("Preview {item}, and what you select next"),
             QuickLook => format!("Show {item} in Quick Look"),
             Contents => format!("Show what is inside {item}"),
             CopyPath => format!("Put the path of {item} on the clipboard"),
-            Trash => format!("Ask before moving {item} to the Trash"),
+            Trash => format!("Ask before moving {all} to the Trash"),
             Filter => format!("Hide names in {folder} that do not match"),
             Search => format!("Search {folder} and its subfolders"),
             NewFile => format!("Ask for a name, then create a file in {folder}"),
@@ -443,21 +451,26 @@ impl Explorer {
         let folder = self.browser.current();
         let visit = |direction| self.history.folder(direction).map(folder_name);
         let work = self.work.read(cx);
-        let selected = folder.and_then(|b| Some(b.path().join(&self.selected_entry()?.name)));
-        let waits = |changes| work.wait_for(selected.as_deref()?, changes);
+        // Going through thousands of items on every draw would be slow. A change is
+        // checked again before it starts.
+        let few = self.several.count() <= 500;
+        let waits = |changes| {
+            let items = self.selection().filter(|_| few);
+            work.wait_for(items.map(|e| self.path().join(&e.name)), changes)
+        };
         State {
             copy_waits: waits(false),
             change_waits: waits(true),
             result: work
                 .last()
-                .map(|(last, _)| (last.name.clone(), last.place.clone())),
+                .map(|(last, _)| (last.first(), last.place.clone())),
             working: !work.idle(),
             folder: folder.map(|b| folder_name(b.path())),
             order: folder.map(Browser::order),
             item: self
                 .selected_entry()
                 .map(|e| (display(&e.name), Kind::of(e))),
-            several: self.has_several(),
+            several: self.several.count(),
             parent: self.path().parent().map(folder_name),
             back: visit(Direction::Back),
             forward: visit(Direction::Forward),
@@ -680,7 +693,7 @@ pub(super) fn samples() -> Vec<State> {
             ..file.clone()
         },
         State {
-            several: true,
+            several: 3,
             ..file.clone()
         },
         State {
@@ -879,16 +892,22 @@ mod tests {
     }
 
     #[test]
-    fn commands_for_one_item_wait_until_only_one_is_selected() {
+    fn only_some_commands_act_on_several_items() {
         let several = State {
-            several: true,
+            several: 3,
             ..ready(Kind::File)
         };
+        let together = [Id::CopyTo, Id::MoveTo, Id::Trash];
         for command in ALL.iter().filter(|c| c.scope == Scope::Item) {
             let reason = command.id.blocked(&several);
-            let expected = (command.id != Id::Preview).then_some("Select one item");
+            let runs = together.contains(&command.id) || command.id == Id::Preview;
+            let expected = (!runs).then_some("Select one item");
             assert_eq!(reason, expected, "{}", command.title);
         }
+        for id in together {
+            assert!(id.says(&several).contains("3 items"), "{id:?}");
+        }
+        assert!(Id::Preview.says(&several).contains("notes"));
         let folder = [Id::NewFile, Id::NewFolder, Id::Filter, Id::Pin, Id::Up];
         assert!(folder.iter().all(|id| id.blocked(&several).is_none()));
     }

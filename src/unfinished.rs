@@ -1,37 +1,44 @@
 //! Items that a copy or move is still writing. Listings and searches leave them
 //! out, so nobody opens or changes half a file.
 use std::{
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
 };
 
-static HIDDEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// How often each of them was hidden.
+static HIDDEN: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
 
-/// Shows the item again when dropped.
+/// Shows the items again when dropped.
 #[derive(Debug)]
-pub struct Unfinished(PathBuf);
+pub struct Unfinished(Vec<PathBuf>);
 
-/// Leave `target` out of every listing. Its folder must be a canonical path.
-pub fn hide(target: &Path) -> Unfinished {
-    let target = fold(target);
+/// Leave `targets` out of every listing. Their folders must be canonical paths.
+pub fn hide<'a>(targets: impl IntoIterator<Item = &'a Path>) -> Unfinished {
+    let targets: Vec<_> = targets.into_iter().map(fold).collect();
     let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
-    hidden.push(target.clone());
-    Unfinished(target)
+    for target in &targets {
+        *hidden.entry(target.clone()).or_default() += 1;
+    }
+    Unfinished(targets)
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
         let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(index) = hidden.iter().position(|path| *path == self.0) {
-            hidden.swap_remove(index);
+        for target in &self.0 {
+            match hidden.get_mut(target) {
+                Some(count) if *count > 1 => *count -= 1,
+                _ => drop(hidden.remove(target)),
+            }
         }
     }
 }
 
 /// The unfinished items in one folder at this moment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Names(Vec<PathBuf>);
+pub struct Names(HashSet<PathBuf>);
 
 impl Names {
     pub fn within(folder: &Path) -> Self {
@@ -41,7 +48,7 @@ impl Names {
         }
         let folder = fold(folder);
         let names = hidden
-            .iter()
+            .keys()
             .filter(|path| path.parent() == Some(&folder))
             .filter_map(|path| path.file_name().map(PathBuf::from));
         Self(names.collect())
@@ -95,8 +102,8 @@ mod tests {
             let entries = browser.entries().iter();
             entries.map(|e| e.name.clone()).collect()
         };
-        let copy = hide(&root.join("half"));
-        let twice = hide(&root.join("half"));
+        let copy = hide([root.join("half").as_path()]);
+        let twice = hide([root.join("half").as_path(), &root.join("other")]);
         let mut browser = Browser::open(root.clone())?;
         assert_eq!(names(&browser), ["ready"]);
         browser.navigate("r")?;

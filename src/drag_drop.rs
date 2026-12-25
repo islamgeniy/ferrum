@@ -176,7 +176,7 @@ impl Explorer {
                 match source {
                     Ok(source) => {
                         let transfer = Transfer {
-                            source,
+                            sources: [source].into(),
                             moves: false,
                         };
                         this.confirm(transfer, folder, String::new(), cx);

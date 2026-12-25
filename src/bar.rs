@@ -185,6 +185,24 @@ pub(super) fn items(count: usize) -> String {
     }
 }
 
+/// Some of these names, and how many more there are: "a, b and 3 more".
+pub(super) fn names(names: &[String], most: usize) -> String {
+    let more = names.len().saturating_sub(most);
+    // A single name says more than "1 more".
+    let shown = if more == 1 {
+        names.len()
+    } else {
+        names.len() - more
+    };
+    let (shown, more) = (&names[..shown], names.len() - shown);
+    match shown {
+        _ if more > 0 => format!("{} and {} more", shown.join(", "), grouped(more)),
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 pub(super) fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
@@ -318,6 +336,22 @@ mod tests {
         };
         let message = elsewhere.message();
         assert!(message.actions.is_empty() && message.dismiss);
+    }
+
+    #[test]
+    fn long_lists_of_names_are_cut() {
+        let list = |count: usize| -> Vec<_> { ["a", "b", "c", "d", "e"][..count].to_vec() };
+        for (count, text) in [
+            (0, ""),
+            (1, "a"),
+            (2, "a and b"),
+            (3, "a, b and c"),
+            (4, "a, b, c and d"),
+            (5, "a, b, c and 2 more"),
+        ] {
+            let list: Vec<_> = list(count).into_iter().map(str::to_owned).collect();
+            assert_eq!(names(&list, 3), text);
+        }
     }
 
     #[test]
