@@ -114,7 +114,7 @@ fn check(transfer: &Transfer, folder: &Path) -> Result<Ready, String> {
     let clock = Clock::now();
     let date = |meta: &fs::Metadata| {
         let nanoseconds = meta.mtime().saturating_mul(1_000_000_000);
-        clock.say(nanoseconds.saturating_add(meta.mtime_nsec()), false)
+        clock.mention(nanoseconds.saturating_add(meta.mtime_nsec()), false)
     };
     let name = source.path.file_name().ok_or_else(changed)?;
     match fs::symlink_metadata(folder.join(name)) {
@@ -377,7 +377,12 @@ impl Explorer {
                     } else {
                         look.text
                     }))
-                    .child(div().flex_none().pt(px(1.)).child(icon(shape, 16., color)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(1.))
+                            .child(icon(shape, look.icon(), color)),
+                    )
                     .child(div().flex_1().min_w_0().child(note)),
             );
         let ready = strip.action.is_some();
@@ -421,7 +426,7 @@ impl Explorer {
         ];
         vec![
             overlay::title(&words, "Step 2 of 2", width, look, window).into_any_element(),
-            strip.render(None, width, look, window).into_any_element(),
+            strip.render(&[], width, look, window).into_any_element(),
             details.into_any_element(),
             footer.into_any_element(),
         ]

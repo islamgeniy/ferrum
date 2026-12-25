@@ -8,7 +8,7 @@ use gpui::{anchored, deferred, point, Div, MouseButton, MouseDownEvent, Pixels, 
 type Groups = &'static [&'static [Id]];
 
 pub(super) const ITEM: Groups = &[
-    &[Id::Open],
+    &[Id::Open, Id::OpenBeside],
     &[Id::CopyTo, Id::MoveTo, Id::Rename],
     &[Id::Preview, Id::QuickLook, Id::Contents],
     &[Id::CopyPath, Id::Pin],

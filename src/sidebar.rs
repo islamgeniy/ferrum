@@ -55,6 +55,7 @@ fn spots(saved: &Saved, volumes: &[Volume], offline: impl Fn(&Path) -> bool) -> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
     Open,
+    Beside,
     Pin,
     Remove,
 }
@@ -153,8 +154,17 @@ impl Workspace {
         self.sidebar.scroll.scroll_to_item(child);
     }
 
-    fn open_spot(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_spot(
+        &mut self,
+        spot: &Spot,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_sidebar(window, cx);
+        if beside && !spot.offline {
+            return self.open_beside(go::Visit::Open(spot.path.clone()), window, cx);
+        }
         let tab = self.panes[self.active].current().clone();
         tab.update(cx, |tab, cx| {
             if spot.offline {
@@ -173,7 +183,7 @@ impl Workspace {
     pub(super) fn open_pin(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
         let spots = self.spots(cx);
         if let Some(spot) = spots.iter().find(|spot| spot.number == Some(number)) {
-            return self.open_spot(spot, window, cx);
+            return self.open_spot(spot, false, window, cx);
         }
         let tab = self.panes[self.active].current().clone();
         tab.update(cx, |tab, cx| {
@@ -220,8 +230,10 @@ impl Workspace {
             return true;
         }
         let bare = !key.modifiers.platform && !key.modifiers.control;
+        let beside = key.modifiers.alt;
         // Space and other bare keys mean the list, not this.
-        if let Some(command) = commands::for_key(key).filter(|_| !bare || key.modifiers.alt) {
+        let command = commands::for_key(key).filter(|_| !bare || beside);
+        if let Some(command) = command.filter(|command| command.id != Id::OpenBeside) {
             if !held || command.id.repeats() {
                 self.run_in_folder(command.id, window, cx);
             }
@@ -236,7 +248,7 @@ impl Workspace {
         let next = match key.key.as_str() {
             "enter" => {
                 if let Some(spot) = spots.get(at).filter(|_| !held) {
-                    self.open_spot(spot, window, cx);
+                    self.open_spot(spot, beside, window, cx);
                 }
                 return true;
             }
@@ -281,7 +293,8 @@ impl Workspace {
     ) {
         self.sidebar.menu = None;
         match choice {
-            Choice::Open => self.open_spot(spot, window, cx),
+            Choice::Open => self.open_spot(spot, false, window, cx),
+            Choice::Beside => self.open_spot(spot, true, window, cx),
             Choice::Pin => state::change(cx, |saved| {
                 saved.toggle_pin(&spot.path);
             }),
@@ -350,62 +363,61 @@ impl Workspace {
                 None => String::new(),
             };
             let (clicked, pointed) = (spot.clone(), spot.clone());
-            list =
-                list.child(
-                    div()
-                        .id(("spot", i))
-                        .relative()
-                        .flex_none()
-                        .h(px(look.row()))
-                        .mx(px(6.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .rounded(px(5.))
-                        .text_size(look.columns())
-                        .whitespace_nowrap()
-                        .when(spot.offline && !on, |d| d.text_color(rgb(look.text2)))
-                        .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .when(on, |d| d.bg(rgb(look.sel)).text_color(rgb(look.sel_text)))
-                        .when(!on, |d| d.hover(|s| s.bg(rgb(look.off))))
-                        .when(current && !on, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(5.))
-                                    .bottom(px(5.))
-                                    .w(px(3.))
-                                    .rounded(px(2.))
-                                    .bg(rgb(look.accent)),
-                            )
-                        })
-                        .child(icon(shape, look.icon(), color))
-                        .child(div().flex_1().min_w_0().truncate().child(spot.name.clone()))
-                        .child(
+            list = list.child(
+                div()
+                    .id(("spot", i))
+                    .relative()
+                    .flex_none()
+                    .h(px(look.row()))
+                    .mx(px(6.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .rounded(px(5.))
+                    .text_size(look.columns())
+                    .whitespace_nowrap()
+                    .when(spot.offline && !on, |d| d.text_color(rgb(look.text2)))
+                    .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(on, |d| d.bg(rgb(look.sel)).text_color(rgb(look.sel_text)))
+                    .when(!on, |d| d.hover(|s| s.bg(rgb(look.off))))
+                    .when(current && !on, |d| {
+                        d.child(
                             div()
-                                .flex_none()
-                                .text_size(look.headers())
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(rgb(quiet))
-                                .child(end),
+                                .absolute()
+                                .left_0()
+                                .top(px(5.))
+                                .bottom(px(5.))
+                                .w(px(3.))
+                                .rounded(px(2.))
+                                .bg(rgb(look.accent)),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_spot(&clicked, window, cx)
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.sidebar.menu = Some(SpotMenu {
-                                    at: event.position,
-                                    spot: pointed.clone(),
-                                });
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        ),
-                );
+                    })
+                    .child(icon(shape, look.icon(), color))
+                    .child(div().flex_1().min_w_0().truncate().child(spot.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(look.headers())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(quiet))
+                            .child(end),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.open_spot(&clicked, event.modifiers().alt, window, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.sidebar.menu = Some(SpotMenu {
+                                at: event.position,
+                                spot: pointed.clone(),
+                            });
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
         }
         let view = div()
             .id("sidebar")
@@ -457,6 +469,7 @@ impl Workspace {
         let pinned = state::get(cx).pinned().contains(&spot.path);
         let choices = [
             (Choice::Open, "Open", !spot.offline),
+            (Choice::Beside, "Open in Other Pane", !spot.offline),
             (
                 Choice::Pin,
                 if pinned { "Unpin" } else { "Pin to Sidebar" },

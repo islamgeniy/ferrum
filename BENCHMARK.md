@@ -1,5 +1,19 @@
 # Ferrum • 100,000 entries
 
+## Sidebar, saved state and two-step copy
+
+On December 25, 2026, two runs of this version and two of the version before ([0695f36](https://github.com/islamgeniy/ferrum/commit/0695f36)) took turns on the same Mac with the same 100,000-file folder. The release builds ran in a window that floated above others and could not take the keyboard or mouse. The one-minute load average was 7.0 at the start. All timings are in milliseconds, for the launch of each run.
+
+| Measurement | Before 1 | Before 2 | Now 1 | Now 2 |
+| --- | ---: | ---: | ---: | ---: |
+| First row construction | 234.349 | 232.953 | 522.801 | 234.210 |
+| Names read and sorted | 69.170 | 71.275 | 71.284 | 65.021 |
+| Median scrolling interval | 16.663 | 16.662 | 16.674 | 16.668 |
+| 95th percentile interval | 17.449 | 17.724 | 17.678 | 17.395 |
+| Longest interval | 17.919 | 18.217 | 18.977 | 18.291 |
+
+After a refresh, the first row took 99 to 101 ms in all four runs. The slow first row belongs to the very first run of the series. It did not come back in the second run of the same build.
+
 ## Columns and Finder order
 
 On December 25, 2026, one run on the same Mac measured the list with sizes, dates and names in Finder order. The release build ran in a window that floated above others and could not take the keyboard or mouse. It used the same 100,000-file folder and scrolling as the runs below. All timings are in milliseconds.

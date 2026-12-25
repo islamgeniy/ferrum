@@ -22,7 +22,13 @@ type Groups = &'static [&'static [Id]];
 const FILE: Groups = &[
     &[Id::NewTab],
     &[Id::NewFile, Id::NewFolder],
-    &[Id::Open, Id::Contents, Id::Preview, Id::QuickLook],
+    &[
+        Id::Open,
+        Id::OpenBeside,
+        Id::Contents,
+        Id::Preview,
+        Id::QuickLook,
+    ],
     &[
         Id::Rename,
         Id::CopyTo,

@@ -8,6 +8,8 @@ const SIDEBAR_OVER: f32 = 200.;
 /// What a list keeps next to a docked sidebar.
 const ONE_PANE: f32 = 440.;
 const EACH_PANE: f32 = 340.;
+/// Two panes in a narrower window show both headers and one list.
+const STACKED: f32 = 600.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Arrangement {
@@ -17,14 +19,17 @@ pub(super) struct Arrangement {
     pub(super) sidebar: f32,
     /// How wide each pane is.
     pub(super) pane: f32,
+    /// Only the focused list is on screen, below the headers of both.
+    pub(super) stacked: bool,
 }
 
 impl Arrangement {
     /// `scale` is 1 for the smallest text. The widths grow with it.
     fn of(window: f32, scale: f32, split: bool, sidebar: bool) -> Self {
         let width = (SIDEBAR * scale).round();
+        let stacked = split && window < STACKED * scale;
         let fits = if split {
-            (window - width) / 2. >= EACH_PANE * scale
+            !stacked && (window - width) / 2. >= EACH_PANE * scale
         } else {
             window - width >= ONE_PANE * scale
         };
@@ -37,11 +42,12 @@ impl Arrangement {
             } else {
                 width.max(SIDEBAR_OVER)
             },
-            pane: if split {
+            pane: if split && !stacked {
                 ((free - 1.) / 2.).floor()
             } else {
                 free
             },
+            stacked,
         }
     }
 
@@ -66,6 +72,12 @@ mod tests {
         assert_eq!(Arrangement::of(860., 1., false, false).pane, 860.);
         // Larger text needs a wider window.
         assert!(!Arrangement::of(860., 20. / 13., false, true).docked);
+        // Below 600 there is one list, with all of the width.
+        let stacked = |window| Arrangement::of(window, 1., true, true);
+        assert!(stacked(599.).stacked && !stacked(600.).stacked);
+        assert_eq!((stacked(480.).pane, stacked(480.).docked), (480., false));
+        assert!(!Arrangement::of(480., 1., false, true).stacked);
+        assert!(Arrangement::of(860., 20. / 13., true, true).stacked);
         // Over a list it takes nothing away.
         let narrow = Arrangement::of(480., 1., false, true);
         assert_eq!((narrow.pane, narrow.sidebar), (480., 200.));

@@ -51,7 +51,7 @@ impl<A> Strip<A> {
 
     pub(super) fn render(
         &self,
-        more: Option<&'static str>,
+        more: &[&'static str],
         width: Pixels,
         look: Look,
         window: &Window,
@@ -65,9 +65,19 @@ impl<A> Strip<A> {
         let plain = self.words.iter().map(measure).fold(px(0.), |a, b| a + b);
         let names = self.words.iter().filter(|w| matches!(w, Word::Name(_)));
         let names = names.count().max(1) as f32;
-        let used = px(if more.is_some() { 120. } else { 50. });
-        let room = ((width - used - plain) / names).max(px(60.));
         let ready = self.action.is_some();
+        // Other keys are only worth a mention where they fit.
+        const APART: Pixels = px(14.);
+        let mut used = px(50.);
+        let mut keys = Vec::new();
+        for key in more.iter().filter(|_| ready) {
+            let key_width = toolbar::width(key, SIZE, FontWeight::NORMAL, window) + APART;
+            if used + key_width <= width * 0.45 {
+                used += key_width;
+                keys.push(*key);
+            }
+        }
+        let room = ((width - used - plain) / names).max(px(60.));
         let words = self.words.iter().map(|word| match word {
             Word::Plain(text) => div().min_w_0().truncate().child(text.clone()),
             Word::Name(name) => div()
@@ -81,7 +91,7 @@ impl<A> Strip<A> {
             .items_center()
             .h(px(STRIP))
             .px(px(14.))
-            .gap(px(14.))
+            .gap(APART)
             .bg(rgb(if ready { look.tint } else { look.chrome }))
             .border_b_1()
             .border_color(rgb(look.separator))
@@ -104,9 +114,10 @@ impl<A> Strip<A> {
                     )
                     .children(words),
             )
-            .when_some(more.filter(|_| ready), |d, more| {
-                d.child(div().flex_none().text_color(rgb(look.text2)).child(more))
-            })
+            .children(
+                keys.into_iter()
+                    .map(|key| div().flex_none().text_color(rgb(look.text2)).child(key)),
+            )
     }
 }
 
@@ -118,8 +129,8 @@ pub(super) struct Parts<A> {
     /// A note at the right end of the field.
     pub(super) note: String,
     pub(super) strip: Strip<A>,
-    /// Another key for the same item.
-    pub(super) more: Option<&'static str>,
+    /// Other keys for the same item, the most useful first.
+    pub(super) more: Vec<&'static str>,
     /// Rows that fit without scrolling, if the window is tall enough.
     pub(super) rows: usize,
     pub(super) list: AnyElement,
@@ -164,6 +175,8 @@ pub(super) fn title(
         .items_center()
         .h(px(TITLE))
         .px(px(14.))
+        // The panel does not clip its corners.
+        .rounded_t(px(9.))
         .bg(rgb(look.chrome))
         .border_b_1()
         .border_color(rgb(look.separator))
@@ -198,6 +211,7 @@ pub(super) fn footer(look: Look) -> Div {
         .gap_2()
         .h(px(FOOTER))
         .px(px(10.))
+        .rounded_b(px(9.))
         .bg(rgb(look.chrome))
         .border_t_1()
         .border_color(rgb(look.separator))
@@ -330,6 +344,13 @@ impl Explorer {
         match key.key.as_str() {
             "escape" => self.close_overlay(cx),
             "enter" if plain && held => {}
+            // Option means the other pane, everywhere.
+            "enter" if key.modifiers == gpui::Modifiers::alt() => match kind {
+                _ if held => {}
+                Kind::Search => self.show_result_beside(cx),
+                Kind::Go | Kind::Choose => self.open_place_beside(cx),
+                Kind::Commands | Kind::Confirm => {}
+            },
             "enter" if plain => match kind {
                 Kind::Commands => self.choose(window, cx),
                 Kind::Search => self.reveal_result(cx),
@@ -388,16 +409,18 @@ impl Explorer {
         }
     }
 
-    /// The open overlay, `top` below the start of the lists.
+    /// The open overlay, `top` below the start of the lists, which is `start` below
+    /// the top of the window.
     pub(super) fn overlay(
         &self,
         top: Pixels,
+        start: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(palette) = &self.palette {
             let parts = palette.parts(self, cx);
-            return Some(self.panel(parts, top, window, cx));
+            return Some(self.panel(parts, top, start, window, cx));
         }
         if let Some(confirm) = &self.confirm {
             let look = look(cx);
@@ -406,21 +429,21 @@ impl Explorer {
         }
         if let Some(go) = &self.go {
             let parts = self.go_parts(go, window, cx);
-            return Some(self.panel(parts, top, window, cx));
+            return Some(self.panel(parts, top, start, window, cx));
         }
         let search = self.search.as_ref()?;
         let parts = self.search_parts(search, cx);
-        Some(self.panel(parts, top, window, cx))
+        Some(self.panel(parts, top, start, window, cx))
     }
 
     fn panel<A>(
         &self,
         parts: Parts<A>,
         top: Pixels,
+        start: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const TOOLBAR: f32 = 36.;
         // The input system has Return until the text is accepted.
         let strip = if parts.field.read(cx).composing() {
             Strip::nothing("Accept the text you are composing.")
@@ -434,7 +457,7 @@ impl Explorer {
         let height = list_height(
             parts.rows,
             look.row() + EXTRA,
-            f32::from(top) + TOOLBAR + frame,
+            f32::from(top + start) + frame,
             f32::from(window.viewport_size().height),
         );
         let field = div()
@@ -484,7 +507,7 @@ impl Explorer {
             .px(px(6.))
             .py_1()
             .child(parts.list);
-        let strip = strip.render(parts.more, width, look, window);
+        let strip = strip.render(&parts.more, width, look, window);
         let parts_of_panel = title
             .into_iter()
             .chain([

@@ -176,7 +176,7 @@ pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
         hints.remove(1);
     }
     if width >= 740. {
-        hints.push((Id::CopyPath, "Copy path"));
+        hints.push((Id::OpenBeside, "Open in other pane"));
     }
     hints
 }

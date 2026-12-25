@@ -1,4 +1,5 @@
 use super::{
+    arrange::Arrangement,
     bar::{hints, Tone},
     toolbar::{tip, tool, Face},
     *,
@@ -200,7 +201,11 @@ impl Workspace {
         let side = self.panes.iter().position(|pane| pane.current() == tab);
         match (ask, side) {
             (Ask::Focus, Some(side)) => self.focus(side, window, cx),
-            (Ask::Focus, None) => {}
+            // Only the focused tab can ask for this.
+            (Ask::Beside(visit), Some(side)) if side == self.active => {
+                self.open_beside(visit.clone(), window, cx)
+            }
+            _ => {}
         }
     }
 
@@ -271,31 +276,23 @@ impl Workspace {
         } else {
             vec![here]
         };
+        let stacked = self.arrangement(window, cx).stacked;
         if let Some(side) = sides.into_iter().find(shown) {
             let tab = self.panes[side].current().clone();
-            return tab.update(cx, |view, cx| view.show(&item, window, cx));
+            tab.update(cx, |view, cx| view.show(&item, window, cx));
+            // With one list on screen, the result is only in view over there.
+            if side != here && stacked {
+                self.focus(side, window, cx);
+            }
+            return;
         }
-        if window.viewport_size().width < look(cx).wide(600.) {
+        let narrow = window.viewport_size().width < look(cx).wide(600.);
+        if narrow {
             let tab = self.panes[here].current().clone();
-            return tab.update(cx, |view, cx| {
-                view.visit(go::Visit::Show(item.clone()), false, window, cx)
-            });
+            let visit = go::Visit::Show(item);
+            return tab.update(cx, |view, cx| view.visit(visit, false, window, cx));
         }
-        let there = if self.panes.len() == 1 {
-            let folder = item.parent().unwrap_or(&item).to_owned();
-            let tab = Self::tab(folder, &self.work, window, cx);
-            tab.update(cx, |view, _| view.reveal = Some(item));
-            self.panes.push(Pane::new(tab));
-            here
-        } else {
-            let tab = self.panes[1 - here].current().clone();
-            tab.update(cx, |view, cx| {
-                view.visit(go::Visit::Show(item.clone()), false, window, cx)
-            });
-            here
-        };
-        self.split = true;
-        self.focus(there, window, cx);
+        self.open_beside(go::Visit::Show(item), window, cx);
     }
 
     /// A click keeps the window open. Menus and overlays hide a click from the
@@ -357,12 +354,33 @@ impl Workspace {
             self.panes.push(Pane::new(second));
         }
         self.split = !self.split;
-        let side = if self.split {
-            1 - self.active
+        // The second pane opens beside this one. The focus stays.
+        self.focus(self.active, window, cx);
+    }
+
+    /// Go somewhere in the other pane, which opens if it is closed. This only
+    /// navigates. The focus stays where it is.
+    pub(super) fn open_beside(
+        &mut self,
+        visit: go::Visit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.active;
+        if self.panes.len() == 1 {
+            let (folder, item) = match visit {
+                go::Visit::Open(folder) => (folder, None),
+                go::Visit::Show(item) => (item.parent().unwrap_or(&item).to_owned(), Some(item)),
+            };
+            let tab = Self::tab(folder, &self.work, window, cx);
+            tab.update(cx, |tab, _| tab.reveal = item);
+            self.panes.push(Pane::new(tab));
         } else {
-            self.active
-        };
-        self.focus(side, window, cx);
+            let tab = self.panes[1 - here].current().clone();
+            tab.update(cx, |tab, cx| tab.visit(visit, false, window, cx));
+        }
+        self.split = true;
+        self.focus(here, window, cx);
     }
 
     fn close(&mut self, side: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +549,17 @@ impl Workspace {
             tool(id, face, on, &state, look)
                 .on_click(cx.listener(move |this, _, window, cx| this.click(id, window, cx)))
         };
+        // With another folder over there, an arrow points at it.
+        let target = tab.read(cx).beside.is_some() && state.beside_ready();
+        let arrow = if self.active == 0 {
+            Icon::ToRight
+        } else {
+            Icon::ToLeft
+        };
+        let toward = |word, alone| match target {
+            true => Face::Toward(word, arrow),
+            false => Face::Text(alone),
+        };
         let middle = if self.split {
             div()
                 .flex_1()
@@ -544,14 +573,16 @@ impl Workspace {
                         .h(px(16.))
                         .bg(rgb(look.separator)),
                 )
-                .child(button(Id::CopyTo, Face::Text("Copy…"), false, cx))
-                .child(button(Id::MoveTo, Face::Text("Move…"), false, cx))
+                .child(button(Id::CopyTo, toward("Copy", "Copy…"), false, cx))
+                .child(button(Id::MoveTo, toward("Move", "Move…"), false, cx))
                 .into_any_element()
         } else {
             let max = if width < px(560.) { 3 } else { 5 };
             // What the buttons and the space between them leave.
             let room = width - px(if width < px(600.) { 220. } else { 260. });
-            tab.update(cx, |view, cx| view.path_view(max, room, true, window, cx))
+            tab.update(cx, |view, cx| {
+                view.path_view(max, room, true, true, window, cx)
+            })
         };
         div()
             .flex()
@@ -677,10 +708,20 @@ impl Workspace {
     }
 
     /// With two panes, each shows its own path. The focused one is marked.
-    fn header(&self, side: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        side: usize,
+        arrangement: Arrangement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = look(cx);
         let focused = self.active == side;
-        let width = px(self.arrangement(window, cx).pane);
+        let width = px(if arrangement.stacked {
+            arrangement.pane / 2.
+        } else {
+            arrangement.pane
+        });
         let max = match width {
             w if w < px(270.) => 1,
             w if w < px(430.) => 2,
@@ -691,9 +732,19 @@ impl Workspace {
             let view = tab.read(cx);
             (view.browser.stale(), view.slow)
         };
-        let room = width - px(if stale || loading { 110. } else { 24. });
+        // Copy and Move aim at the pane that does not have the focus.
+        let target = !focused && !stale && !loading && {
+            let active = self.panes[self.active].current().read(cx);
+            active.beside.is_some() && active.beside_waits.is_none()
+        };
+        let room = width
+            - px(if stale || target || (loading && !focused) {
+                110.
+            } else {
+                24.
+            });
         let path = tab.update(cx, |view, cx| {
-            view.path_view(max, room, focused, window, cx)
+            view.path_view(max, room, focused, false, window, cx)
         });
         div()
             .relative()
@@ -706,7 +757,8 @@ impl Workspace {
             .bg(rgb(if focused { look.list } else { look.chrome }))
             .border_b_1()
             .border_color(rgb(look.separator))
-            .when(focused, |d| {
+            // The sidebar has a line of its own while it has the keys.
+            .when(focused && !self.sidebar.focused, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -732,6 +784,15 @@ impl Workspace {
                         .child("Unavailable"),
                 )
             })
+            .when(target, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(rgb(look.text2))
+                        .child("Copy target"),
+                )
+            })
             .when(loading && !focused, |d| {
                 d.child(
                     div()
@@ -743,10 +804,39 @@ impl Workspace {
             })
     }
 
+    /// In a narrow window both headers stay, so that the target of a copy keeps
+    /// its name on screen.
+    fn headers(
+        &self,
+        arrangement: Arrangement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let border = look(cx).border;
+        let mut line = div().flex().flex_none();
+        for side in 0..2 {
+            line = line.child(
+                div()
+                    .id(("header", side))
+                    .flex_1()
+                    .min_w_0()
+                    .when(side == 1, |d| d.border_l_1().border_color(rgb(border)))
+                    .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                        if this.active != side || this.sidebar.focused {
+                            this.focus(side, window, cx);
+                        }
+                    }))
+                    .child(self.header(side, arrangement, window, cx)),
+            );
+        }
+        line
+    }
+
     fn pane(
         &self,
         side: usize,
         tabs: bool,
+        arrangement: Arrangement,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -764,7 +854,9 @@ impl Workspace {
                 }
             }))
             .when(tabs, |d| d.child(self.tabs(side, cx)))
-            .when(self.split, |d| d.child(self.header(side, window, cx)))
+            .when(self.split && !arrangement.stacked, |d| {
+                d.child(self.header(side, arrangement, window, cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -966,30 +1058,42 @@ impl Render for Workspace {
         let look = look(cx);
         let view = self.panes[self.active].current().read(cx);
         let title = commands::folder_name(view.path());
-        let state = view.state(cx);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
         }
+        let arrangement = self.arrangement(window, cx);
+        let both = self.split && !arrangement.stacked;
         let sides: Vec<_> = (0..self.panes.len())
-            .filter(|&side| self.split || self.active == side)
+            .filter(|&side| both || self.active == side)
             .collect();
         let tabs = sides.iter().any(|&side| self.panes[side].tabs.len() > 1);
         // Overlays start below the column titles.
-        let above = if tabs { 28. } else { 0. } + if self.split { 28. } else { 0. };
+        let above = if tabs { 28. } else { 0. } + if both { 28. } else { 0. };
         let top = px(above + look.row() + 6.);
         let tab = self.panes[self.active].current().clone();
-        let overlay = tab.update(cx, |view, cx| view.overlay(top, window, cx));
-        let arrangement = self.arrangement(window, cx);
         for &side in &sides {
             let tab = self.panes[side].current().clone();
             let other = self.panes.get(1 - side).filter(|_| self.split);
-            let beside = other.map(|pane| pane.current().read(cx).path().to_owned());
+            let other = other.map(|pane| pane.current().read(cx));
+            let beside = other.map(|other| other.path().to_owned());
+            let waits = other.and_then(|other| match other {
+                other if other.loading => Some("Other pane is still loading"),
+                other if other.browser.stale() || other.browser.current().is_none() => {
+                    Some("The folder in the other pane is unavailable")
+                }
+                _ => None,
+            });
             tab.update(cx, |tab, _| {
                 tab.width = px(arrangement.pane);
                 tab.beside = beside.filter(|beside| beside != tab.path());
+                tab.beside_waits = waits;
             });
         }
+        let state = self.panes[self.active].current().read(cx).state(cx);
+        // The headers of both panes are above the lists in a narrow window.
+        let start = px(if arrangement.stacked { 36. + 28. } else { 36. });
+        let overlay = tab.update(cx, |view, cx| view.overlay(top, start, window, cx));
         let sidebar = self.sidebar_view(arrangement, cx);
         let (docked, over) = match sidebar {
             Some(view) if arrangement.docked => (Some(view), None),
@@ -1003,10 +1107,10 @@ impl Render for Workspace {
             .overflow_hidden()
             .children(docked);
         for side in sides {
-            if side == 1 && self.split {
+            if side == 1 && both {
                 body = body.child(div().flex_none().w(px(1.)).h_full().bg(rgb(look.border)));
             }
-            body = body.child(self.pane(side, tabs, window, cx));
+            body = body.child(self.pane(side, tabs, arrangement, window, cx));
         }
         div()
             .size_full()
@@ -1029,6 +1133,11 @@ impl Render for Workspace {
                 }
             }))
             .child(self.toolbar(window, cx))
+            .children(
+                arrangement
+                    .stacked
+                    .then(|| self.headers(arrangement, window, cx)),
+            )
             .child(body.children(over).children(overlay))
             .child(self.bar(window, cx))
             .child(self.any_click(cx))

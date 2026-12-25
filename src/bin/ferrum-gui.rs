@@ -104,6 +104,8 @@ struct Explorer {
     confirm: Option<transfer::Confirm>,
     /// The folder in the other pane, if both are on screen.
     beside: Option<PathBuf>,
+    /// Why nothing can be copied there now.
+    beside_waits: Option<&'static str>,
     /// A folder that somebody asked for by name.
     going: Option<PathBuf>,
     history: History,
@@ -149,6 +151,8 @@ impl Global for Clicked {}
 enum Ask {
     /// Give this tab the keys.
     Focus,
+    /// Go somewhere in the other pane. The focus stays here.
+    Beside(go::Visit),
 }
 
 impl EventEmitter<Ask> for Explorer {}
@@ -229,6 +233,7 @@ impl Explorer {
             go: None,
             confirm: None,
             beside: None,
+            beside_waits: None,
             going: None,
             history: History::default(),
             split: false,
@@ -768,6 +773,7 @@ impl Explorer {
             .as_ref()
             .and_then(|git| git.label(&entry.name, &look));
         let inode = entry.inode;
+        let folder = commands::Kind::of(entry) == commands::Kind::Folder;
         let color2 = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
@@ -803,7 +809,8 @@ impl Explorer {
                 let again = cx.try_global().is_some_and(|last: &Clicked| last.0 == row);
                 cx.set_global(Clicked(row));
                 if event.click_count() == 2 && again {
-                    this.run(Id::Open, window, cx);
+                    let beside = event.modifiers().alt && folder;
+                    this.run(if beside { Id::OpenBeside } else { Id::Open }, window, cx);
                 }
                 cx.notify();
             }))
@@ -884,7 +891,12 @@ impl Explorer {
             sidebar: self.aside.then(|| {
                 let back = self.selected_entry().map(|entry| display(&entry.name));
                 let back = back.unwrap_or_else(|| "the list".into());
-                format!("↩ Open  ·  Esc Back to {back}")
+                let beside = if self.split {
+                    "Open in the other pane"
+                } else {
+                    "Open in a second pane"
+                };
+                format!("↩ Open  ·  ⌥↩ {beside}  ·  Esc Back to {back}")
             }),
             cover: match (&self.preview, &self.search) {
                 (Some(preview), _) => Some(preview.info()),

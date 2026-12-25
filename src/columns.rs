@@ -283,6 +283,18 @@ impl Clock {
         self.describe(day, hour, minute, short)
     }
 
+    /// The same in the middle of a sentence.
+    pub(super) fn mention(&self, nanoseconds: i64, short: bool) -> String {
+        let text = self.say(nanoseconds, short);
+        let day = ["Today", "Yesterday"]
+            .into_iter()
+            .find(|day| text.starts_with(day));
+        match day {
+            Some(day) => day.to_lowercase() + &text[day.len()..],
+            None => text,
+        }
+    }
+
     fn describe(&self, date: Day, hour: i32, minute: i32, short: bool) -> String {
         const MONTHS: [&str; 12] = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -306,6 +318,16 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_lower_case_inside_a_sentence() {
+        let clock = Clock::now();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos() as i64;
+        assert!(clock.say(now, false).starts_with("Today, "));
+        assert!(clock.mention(now, false).starts_with("today, "));
+        // Other dates stay as they are.
+        assert_eq!(clock.mention(0, false), clock.say(0, false));
+    }
 
     #[test]
     fn columns_leave_one_by_one_as_the_list_gets_narrow() {

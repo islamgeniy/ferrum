@@ -237,7 +237,7 @@ impl Palette {
             hint: "Type a command",
             note: String::new(),
             strip,
-            more: None,
+            more: Vec::new(),
             rows: 12,
             list,
             frame: None,

@@ -347,6 +347,19 @@ impl Explorer {
         }
     }
 
+    /// Open the highlighted place in the other pane. In the first step of a copy
+    /// this only looks there. Nothing is copied.
+    pub(super) fn open_place_beside(&mut self, cx: &mut Context<Self>) {
+        let action = self
+            .go
+            .as_ref()
+            .and_then(|go| self.go_intent(go, cx).action);
+        if let Some(visit) = action {
+            self.close_overlay(cx);
+            cx.emit(Ask::Beside(visit));
+        }
+    }
+
     /// Put the whole path of the highlighted place into the field.
     pub(super) fn complete_place(&mut self, cx: &mut Context<Self>) {
         let Some(go) = &self.go else {
@@ -426,7 +439,7 @@ impl Explorer {
         let end = match (place.opened.filter(|_| twin), number) {
             _ if place.offline => "Offline".into(),
             (Some(opened), _) => {
-                let date = clock.say(opened.saturating_mul(1_000_000_000), true);
+                let date = clock.mention(opened.saturating_mul(1_000_000_000), true);
                 format!("Opened {date}")
             }
             (None, Some(number)) => format!("⌘{}", number + 1),
@@ -484,6 +497,9 @@ impl Explorer {
                     let go = this.go.as_mut().filter(|go| same(go, &path));
                     if let Some(go) = go.filter(|_| event.click_count() == 1) {
                         go.selected = Some(i);
+                        if event.modifiers().alt {
+                            return this.open_place_beside(cx);
+                        }
                         this.accept_place(window, cx);
                     }
                 })),
@@ -566,7 +582,11 @@ impl Explorer {
             hint: "Folder name or path",
             note: String::new(),
             strip,
-            more: None,
+            more: vec![match &go.transfer {
+                None => "⌥↩ Other pane",
+                Some(transfer) if transfer.moves => "⌥↩ Open, don’t move",
+                Some(_) => "⌥↩ Open, don’t copy",
+            }],
             rows: if frame.is_some() { 7 } else { 10 },
             list,
             frame,

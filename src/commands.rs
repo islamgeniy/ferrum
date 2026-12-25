@@ -56,6 +56,7 @@ macro_rules! commands {
 
 commands! {
     Open        Item   "Open"                     ["cmd-o"]                "default app"
+    OpenBeside  Item   "Open in Other Pane"       ["alt-enter"]            "second beside split"
     CopyTo      Item   "Copy to…"                 ["cmd-d"]                "duplicate"
     MoveTo      Item   "Move to…"                 ["cmd-shift-m"]          ""
     Rename      Item   "Rename…"                  ["cmd-enter"]            "name"
@@ -149,6 +150,8 @@ pub(super) struct State {
     /// The last item that was created, copied or moved, and its folder.
     result: Option<(String, String)>,
     working: bool,
+    /// Why nothing can be copied to the other pane.
+    beside_waits: Option<&'static str>,
     /// The sidebar has the keys, so nobody is looking at the selected item.
     aside: bool,
     sidebar: bool,
@@ -157,6 +160,11 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Something can be copied to the other pane.
+    pub(super) fn beside_ready(&self) -> bool {
+        self.beside_waits.is_none()
+    }
+
     pub(super) fn item_name(&self) -> Option<&str> {
         self.item.as_ref().map(|(name, _)| name.as_str())
     }
@@ -248,6 +256,8 @@ impl Id {
             return Some("Select an item");
         };
         match (self, kind) {
+            (CopyTo | MoveTo, _) if state.beside_waits.is_some() => state.beside_waits,
+            (OpenBeside, kind) if kind != Kind::Folder => Some("Select a folder"),
             (CopyTo, _) if state.copy_waits.is_some() => state.copy_waits,
             (MoveTo | Rename | Trash, _) if state.change_waits.is_some() => state.change_waits,
             (Open, Kind::Link) => Some("Links are not opened"),
@@ -274,6 +284,7 @@ impl Id {
                 format!("Open {item} in its default app")
             }
             Open => format!("Open {item}"),
+            OpenBeside => format!("Open {item} in the other pane. The focus stays here"),
             CopyTo => format!("Choose a folder for a copy of {item}"),
             MoveTo => format!("Choose a folder to move {item} to"),
             Rename => format!("Ask for a new name for {item}"),
@@ -437,6 +448,7 @@ impl Explorer {
             split: self.split,
             tabs: self.tabs,
             size: theme::look(cx).step,
+            beside_waits: self.beside_waits,
             aside: self.aside,
             sidebar: state::get(cx).sidebar,
             pin: self.pin_target().map(|path| {
@@ -477,6 +489,7 @@ impl Explorer {
         }
         match id {
             Id::Open => self.open_selected(cx),
+            Id::OpenBeside => self.open_beside(cx),
             Id::CopyTo => self.edit(Edit::Copy, cx),
             Id::MoveTo => self.edit(Edit::Move, cx),
             Id::Rename => self.edit(Edit::Rename, cx),
@@ -519,6 +532,14 @@ impl Explorer {
             | Id::NormalSize => unreachable!("the workspace runs window commands"),
         }
         cx.notify();
+    }
+
+    /// Open the selected folder in the other pane. It only navigates.
+    fn open_beside(&mut self, cx: &mut Context<Self>) {
+        let folder = self.selected_entry().filter(|entry| entry.kind.is_dir());
+        if let Some(folder) = folder.map(|entry| self.path().join(&entry.name)) {
+            cx.emit(Ask::Beside(go::Visit::Open(folder)));
+        }
     }
 
     /// The selected folder, or else the one on screen.
@@ -810,6 +831,21 @@ mod tests {
         ] {
             assert_eq!(id.refusal("Select an item"), words);
         }
+    }
+
+    #[test]
+    fn the_other_pane_must_be_ready_before_a_copy() {
+        let why = "Other pane is still loading";
+        let waits = State {
+            beside_waits: Some(why),
+            ..ready(Kind::File)
+        };
+        for command in ALL {
+            let copies = matches!(command.id, Id::CopyTo | Id::MoveTo);
+            let blocked = command.id.blocked(&waits) == Some(why);
+            assert_eq!(blocked, copies, "{}", command.title);
+        }
+        assert!(Id::CopyTo.refusal(why).contains(why));
     }
 
     #[test]

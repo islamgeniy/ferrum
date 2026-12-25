@@ -319,6 +319,17 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Show the highlighted item in the other pane.
+    pub(super) fn show_result_beside(&mut self, cx: &mut Context<Self>) {
+        let target = self.search.as_ref();
+        let target = target.and_then(|search| self.search_intent(search, cx).action);
+        if let Some(target) = target {
+            let path = self.path().join(target.path);
+            self.close_overlay(cx);
+            cx.emit(Ask::Beside(go::Visit::Show(path)));
+        }
+    }
+
     /// Open the highlighted file in its default app.
     pub(super) fn open_result(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &self.search else {
@@ -420,10 +431,13 @@ impl Explorer {
                     }
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if let Some(search) = &mut this.search {
                     if let Some(row) = row(search, &target) {
                         search.found.select(row);
+                        if event.modifiers().alt {
+                            return this.show_result_beside(cx);
+                        }
                         this.reveal_result(cx);
                     }
                 }
@@ -482,7 +496,9 @@ impl Explorer {
                 format!("{} in {folder}", bar::grouped(count))
             },
             strip,
-            more: more.map(|_| "⌘O Open"),
+            more: std::iter::once("⌥↩ Other pane")
+                .chain(more.map(|_| "⌘O Open"))
+                .collect(),
             rows: 10,
             list,
             frame: None,
