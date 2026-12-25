@@ -71,6 +71,8 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../several.rs"]
+mod several;
 #[path = "../sidebar.rs"]
 mod sidebar;
 #[path = "../state.rs"]
@@ -130,9 +132,11 @@ struct Explorer {
     wake: async_channel::Sender<()>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    /// An entry of the listing. Read it with `selected_entry`, which knows about
-    /// the filter.
+    /// An entry of the listing, where the cursor is. Read it with
+    /// `selected_entry`, which knows about the filter, and all selected items with
+    /// `selection`.
     selected: usize,
+    several: several::Several,
     narrow: narrow::Narrow,
     loading: bool,
     /// The folder is being read again after a change, without anybody asking.
@@ -260,6 +264,7 @@ impl Explorer {
             focus,
             scroll: UniformListScrollHandle::new(),
             selected: 0,
+            several: several::Several::default(),
             narrow: narrow::Narrow::default(),
             loading: true,
             quiet: false,
@@ -286,6 +291,7 @@ impl Explorer {
             .map(|position| position.filtered(self.has_filter()));
         let row = self.row_of(self.selected);
         let top = self.top_row(cx);
+        let known = self.several.known(self.browser.current());
         let Some(result) = self.browser.poll() else {
             if self.browser.poll_details() {
                 cx.notify();
@@ -294,7 +300,7 @@ impl Explorer {
         };
         self.browser.poll_details();
         if std::mem::take(&mut self.quiet) && !self.loading {
-            return self.settle(position, row, top, result, cx);
+            return self.settle(position, known, row, top, result, cx);
         }
         self.loading = false;
         self.slow = false;
@@ -344,6 +350,9 @@ impl Explorer {
                         self.selected = at.unwrap_or(landing);
                     }
                 }
+                // Someone who asked for one item wants to see only that.
+                let known = (same && reveal.is_none()).then_some(known);
+                self.select_known(known.unwrap_or_default(), self.selected);
                 self.listing_changed(same, cx);
                 if same {
                     self.keep_row(row);
@@ -398,6 +407,7 @@ impl Explorer {
     fn settle(
         &mut self,
         position: Option<history::Position>,
+        known: several::Known,
         row: Option<usize>,
         top: Option<(usize, u64)>,
         result: io::Result<()>,
@@ -406,11 +416,14 @@ impl Explorer {
         // A folder that cannot be read is stale now, and the bar says so.
         if let (Ok(()), Some(current)) = (result, self.browser.current()) {
             let landing = history::landing_row(position.as_ref(), None, current);
-            self.selected = landing;
+            let count = known.len();
+            self.select_known(known, landing);
             let menu = self.item_menu.take();
             self.listing_changed(true, cx);
             self.keep_row(row);
-            if position.is_some_and(|p| p.is_on(self.selected_entry())) {
+            // The menu is about these items, so it goes with the first of them.
+            let same = self.several.count() == count;
+            if same && position.is_some_and(|p| p.is_on(self.selected_entry())) {
                 self.item_menu = menu;
             }
             // Items above the first visible row may have come or gone.
@@ -456,6 +469,7 @@ impl Explorer {
             names.position(|name| name == item.file_name())
         });
         if let Some(entry) = found {
+            self.several.clear();
             self.selected = entry;
             self.clear_letters(cx);
             if self.row_of(entry).is_none() {
@@ -674,7 +688,8 @@ impl Explorer {
         }
         if key.modifiers.platform {
             match key.key.as_str() {
-                "a" | "v" if self.has_filter() => {
+                "a" if !key.modifiers.shift => self.select_all(cx),
+                "v" if self.has_filter() => {
                     self.filter_key(key, cx);
                 }
                 "c" | "x" if !key.modifiers.shift => {
@@ -686,10 +701,13 @@ impl Explorer {
             }
             return true;
         }
+        let shift = key.modifiers.shift;
         match key.key.as_str() {
             "enter" if key.modifiers.control => self.item_menu_from_keyboard(cx),
             "enter" | "right" if held => {}
             "enter" if self.file_selected() => self.run(Id::Preview, window, cx),
+            // It says why it does not open several.
+            "enter" | "right" if self.has_several() => self.run(Id::Open, window, cx),
             "enter" | "right" => {
                 self.clear_letters(cx);
                 self.act(Action::Enter, cx);
@@ -701,12 +719,12 @@ impl Explorer {
                 }
             }
             "left" => self.run(Id::Up, window, cx),
-            "up" => self.move_by(-1, cx),
-            "down" => self.move_by(1, cx),
-            "pageup" => self.move_by(-self.page(cx), cx),
-            "pagedown" => self.move_by(self.page(cx), cx),
-            "home" => self.move_by(isize::MIN, cx),
-            "end" => self.move_by(isize::MAX, cx),
+            "up" => self.move_by(-1, shift, cx),
+            "down" => self.move_by(1, shift, cx),
+            "pageup" => self.move_by(-self.page(cx), shift, cx),
+            "pagedown" => self.move_by(self.page(cx), shift, cx),
+            "home" => self.move_by(isize::MIN, shift, cx),
+            "end" => self.move_by(isize::MAX, shift, cx),
             "escape" => self.dismiss(cx),
             "delete" => {
                 self.filter_key(key, cx);
@@ -720,13 +738,13 @@ impl Explorer {
         true
     }
 
-    /// Escape takes back one thing at a time: letters, the filter, the preview, a
-    /// message.
+    /// Escape takes back one thing at a time: letters, the filter, a selection of
+    /// several items, the preview, a message.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.clear_letters(cx) || self.close_filter(cx) {
             return;
         }
-        if self.close_preview(cx) {
+        if self.several.clear() || self.close_preview(cx) {
             return cx.notify();
         }
         if self.error.take().is_some() | self.notice.take().is_some() {
@@ -753,8 +771,17 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let look = look(cx);
-        let selected = self.selected == index;
+        let selected = self.is_selected(index);
         let (active, idle) = (selected && focused, selected && !focused);
+        // Selected rows that touch look like one block. A line inside one of them
+        // shows where the keys move from.
+        let several = self.has_several();
+        let row = self.row_of(index).filter(|_| several && selected);
+        let touches = |row: usize| self.several.has(self.entry_in(row));
+        let above = row.and_then(|row| row.checked_sub(1)).is_some_and(touches);
+        let below = row.is_some_and(|row| touches(row + 1));
+        let cursor = self.selected == index;
+        let marked = several && cursor && focused;
         let width = self.list_width(cx);
         let name = columns::name_cell(entry, width, beside.columns, active, look, window);
         let git = self
@@ -766,18 +793,20 @@ impl Explorer {
         let color2 = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
-            .map(|d| self.draggable(d, entry, cx))
+            .map(|d| self.draggable(d, index, entry, cx))
             .w_full()
             .h(px(look.row()))
             .px(px(7.))
             .flex()
             .items_center()
-            .rounded(px(5.))
+            .when(!above, |d| d.rounded_t(px(5.)))
+            .when(!below, |d| d.rounded_b(px(5.)))
             .border_1()
-            .border_color(rgb(match selected {
-                true if focused => look.sel,
-                true => look.off_border,
-                false => look.list,
+            .border_color(rgb(match (selected, focused) {
+                (true, true) => look.sel,
+                (true, false) if cursor => look.off_border,
+                (true, false) => look.off,
+                (false, _) => look.list,
             }))
             .text_color(rgb(look.text))
             .when(active, |d| {
@@ -788,17 +817,18 @@ impl Explorer {
                 if this.busy {
                     return;
                 }
-                if this.selected != index {
-                    this.clear_letters(cx);
-                    this.moved(cx);
-                }
-                this.selected = index;
+                let keys = event.modifiers();
+                this.click_row(index, keys, cx);
                 this.notice = None;
-                let row = Some((cx.entity_id(), inode));
-                let again = cx.try_global().is_some_and(|last: &Clicked| last.0 == row);
+                // A click that selects several is no part of a double-click.
+                let plain = !keys.shift && !keys.platform;
+                let row = plain.then(|| (cx.entity_id(), inode));
+                let again = cx
+                    .try_global()
+                    .is_some_and(|last: &Clicked| plain && last.0 == row);
                 cx.set_global(Clicked(row));
                 if event.click_count() == 2 && again {
-                    let beside = event.modifiers().alt && folder;
+                    let beside = keys.alt && folder;
                     this.run(if beside { Id::OpenBeside } else { Id::Open }, window, cx);
                 }
                 cx.notify();
@@ -807,15 +837,22 @@ impl Explorer {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     if !this.busy {
-                        if this.selected != index {
-                            this.moved(cx);
-                        }
-                        this.selected = index;
+                        this.point_at(index, cx);
                         this.open_item_menu(event.position, item_menu::ITEM, cx);
                     }
                     cx.stop_propagation();
                 }),
             )
+            .when(marked, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(look.sel_text2)),
+                )
+            })
             .child(name)
             .children(beside.cells(entry, git, color2, active, look))
     }
@@ -883,9 +920,12 @@ impl Explorer {
             count: folder.map_or(0, |b| b.entries().len()),
             shown: self.filter_text(cx).map(|_| self.row_count()),
             flags,
+            several: self
+                .has_several()
+                .then(|| several::summary(self.selection())),
             item: self
                 .selected_entry()
-                .filter(|_| narrow && !self.has_filter())
+                .filter(|_| narrow && !self.has_filter() && !self.has_several())
                 .map(|e| {
                     let size = e.size.map(columns::bytes);
                     let date = e.modified.map(|time| Clock::now().say(time, false));
@@ -1019,7 +1059,7 @@ impl Render for Explorer {
                 let scopes = [Scope::Item, Scope::Folder];
                 commands::handle(d, &scopes, &state, cx, Self::run)
             })
-            .map(|d| self.filter_edits(d))
+            .map(|d| self.list_edits(d, cx))
             .when_some(self.item_menu.as_ref(), |d, menu| {
                 d.child(self.item_menu_view(menu, &state, cx))
             })

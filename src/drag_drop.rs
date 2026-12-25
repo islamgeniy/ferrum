@@ -98,6 +98,7 @@ impl Explorer {
     pub(super) fn draggable(
         &self,
         element: Stateful<Div>,
+        index: usize,
         entry: &Entry,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -113,8 +114,11 @@ impl Explorer {
             parent: folder.directory_id,
             inode: entry.inode,
         };
-        let element = element.on_drag(source, |item, _, _, cx| {
-            cx.new(|_| DragLabel(format!("Copy  {}", display(item.path.file_name().unwrap()))))
+        // A drag takes one item, so it must not start on one of several.
+        let element = element.when(!self.several.has(index), |d| {
+            d.on_drag(source, |item, _, _, cx| {
+                cx.new(|_| DragLabel(format!("Copy  {}", display(item.path.file_name().unwrap()))))
+            })
         });
         if entry.package {
             // Consume a package-row drop so it cannot fall through to the pane.

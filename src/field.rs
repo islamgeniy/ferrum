@@ -550,13 +550,18 @@ pub(super) fn view(
 /// Let the Edit menu act on the field. `view` is the element that has the focus.
 /// The keys come through `TextField::key`.
 pub(super) fn edits<E: InteractiveElement>(view: E, field: &Entity<TextField>) -> E {
-    let (cut, copy, paste, all) = (field.clone(), field.clone(), field.clone(), field.clone());
+    let all = field.clone();
+    clipboard(view, field).on_action(move |_: &menu::SelectAll, _, cx| {
+        all.update(cx, |field, cx| field.select_all(cx))
+    })
+}
+
+/// Only Cut, Copy and Paste, where Select All means something else.
+pub(super) fn clipboard<E: InteractiveElement>(view: E, field: &Entity<TextField>) -> E {
+    let (cut, copy, paste) = (field.clone(), field.clone(), field.clone());
     view.on_action(move |_: &menu::Cut, _, cx| cut.update(cx, |field, cx| field.cut(cx)))
         .on_action(move |_: &menu::Copy, _, cx| copy.update(cx, |field, cx| field.copy(cx)))
         .on_action(move |_: &menu::Paste, _, cx| paste.update(cx, |field, cx| field.paste(cx)))
-        .on_action(move |_: &menu::SelectAll, _, cx| {
-            all.update(cx, |field, cx| field.select_all(cx))
-        })
 }
 
 #[cfg(test)]

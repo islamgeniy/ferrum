@@ -66,7 +66,7 @@ fn choose(names: &[String], rows: &[usize], selected: usize, text: &str) -> Opti
 
 impl Explorer {
     /// The rows of the filter, if one hides anything.
-    fn filtered(&self) -> Option<&Vec<usize>> {
+    pub(super) fn filtered(&self) -> Option<&Vec<usize>> {
         self.narrow.filter.as_ref()?.rows.as_ref()
     }
 
@@ -112,7 +112,7 @@ impl Explorer {
 
     fn select_row(&mut self, row: usize, strategy: ScrollStrategy, cx: &mut Context<Self>) {
         let entry = self.entry_in(row);
-        if self.selected != entry {
+        if self.several.clear() | (self.selected != entry) {
             self.selected = entry;
             self.moved(cx);
         }
@@ -248,8 +248,8 @@ impl Explorer {
     }
 
     /// Up, Down, Page Up and so on. Letters limit single steps to names that
-    /// match.
-    pub(super) fn move_by(&mut self, step: isize, cx: &mut Context<Self>) {
+    /// match. With Shift, everything on the way is selected too.
+    pub(super) fn move_by(&mut self, step: isize, shift: bool, cx: &mut Context<Self>) {
         let Some(last) = self.row_count().checked_sub(1) else {
             return;
         };
@@ -260,6 +260,11 @@ impl Explorer {
         } else {
             ScrollStrategy::Top
         };
+        let next = row.saturating_add_signed(step).min(last);
+        if shift {
+            self.extend_to(self.entry_in(next), cx);
+            return self.scroll_to_selected(strategy);
+        }
         if matches!(step, 1 | -1) && !self.narrow.letters.is_empty() {
             let letters = self.narrow.letters.clone();
             let hits = self.hits(&letters);
@@ -275,7 +280,7 @@ impl Explorer {
         }
         self.clear_letters(cx);
         self.moved(cx);
-        self.select_row(row.saturating_add_signed(step).min(last), strategy, cx);
+        self.select_row(next, strategy, cx);
     }
 
     /// How many rows are on screen, less one to keep the place.
@@ -326,7 +331,8 @@ impl Explorer {
         let names = self.narrow.names.as_deref().unwrap_or(&[]);
         let rows = (!text.is_empty()).then(|| matching(names, &text));
         if let Some(rows) = &rows {
-            if let Some(entry) = choose(names, rows, self.selected, &text) {
+            let kept = self.several.narrow(self.selected, rows);
+            if let Some(entry) = kept.or_else(|| choose(names, rows, self.selected, &text)) {
                 self.selected = entry;
             }
         }
@@ -354,10 +360,16 @@ impl Explorer {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
-    /// Let the Edit menu act on the filter.
-    pub(super) fn filter_edits<E: InteractiveElement>(&self, view: E) -> E {
-        match self.narrow.filter.as_ref().filter(|_| !self.has_overlay()) {
-            Some(filter) => field::edits(view, &filter.field),
+    /// Let the Edit menu act on the text of the filter and select items.
+    pub(super) fn list_edits<E: InteractiveElement>(&self, view: E, cx: &mut Context<Self>) -> E {
+        if self.has_overlay() {
+            return view;
+        }
+        let view = view.on_action(cx.listener(|this, _: &menu::SelectAll, _, cx| {
+            this.select_all(cx);
+        }));
+        match &self.narrow.filter {
+            Some(filter) => field::clipboard(view, &filter.field),
             None => view,
         }
     }

@@ -131,7 +131,9 @@ pub(super) struct State {
     /// The open folder. None until its first listing arrives.
     folder: Option<String>,
     order: Option<Order>,
+    /// The selected item. With several, the one at the cursor.
     item: Option<(String, Kind)>,
+    several: bool,
     parent: Option<String>,
     back: Option<String>,
     forward: Option<String>,
@@ -267,6 +269,10 @@ impl Id {
         let Some((_, kind)) = state.item else {
             return Some("Select an item");
         };
+        // The preview shows the item at the cursor. The others act on one item.
+        if state.several && self != Preview {
+            return Some("Select one item");
+        }
         match (self, kind) {
             (CopyTo | MoveTo, _) if state.beside_waits.is_some() => state.beside_waits,
             (OpenBeside, kind) if kind != Kind::Folder => Some("Select a folder"),
@@ -451,6 +457,7 @@ impl Explorer {
             item: self
                 .selected_entry()
                 .map(|e| (display(&e.name), Kind::of(e))),
+            several: self.has_several(),
             parent: self.path().parent().map(folder_name),
             back: visit(Direction::Back),
             forward: visit(Direction::Forward),
@@ -566,10 +573,11 @@ impl Explorer {
         }
     }
 
-    /// The selected folder, or else the one on screen.
+    /// The selected folder, or else the one on screen. With several items it is
+    /// not clear which one is meant.
     fn pin_target(&self) -> Option<PathBuf> {
         let folder = self.browser.current()?.path();
-        let inside = self.selected_entry();
+        let inside = self.selected_entry().filter(|_| !self.has_several());
         let inside = inside.filter(|entry| entry.kind.is_dir() && !entry.package);
         let path = inside.map_or(folder.to_owned(), |entry| folder.join(&entry.name));
         path.to_str().is_some().then_some(path)
@@ -669,6 +677,10 @@ pub(super) fn samples() -> Vec<State> {
         },
         State {
             aside: true,
+            ..file.clone()
+        },
+        State {
+            several: true,
             ..file.clone()
         },
         State {
@@ -864,6 +876,21 @@ mod tests {
         ] {
             assert_eq!(id.refusal("Select an item"), words);
         }
+    }
+
+    #[test]
+    fn commands_for_one_item_wait_until_only_one_is_selected() {
+        let several = State {
+            several: true,
+            ..ready(Kind::File)
+        };
+        for command in ALL.iter().filter(|c| c.scope == Scope::Item) {
+            let reason = command.id.blocked(&several);
+            let expected = (command.id != Id::Preview).then_some("Select one item");
+            assert_eq!(reason, expected, "{}", command.title);
+        }
+        let folder = [Id::NewFile, Id::NewFolder, Id::Filter, Id::Pin, Id::Up];
+        assert!(folder.iter().all(|id| id.blocked(&several).is_none()));
     }
 
     #[test]

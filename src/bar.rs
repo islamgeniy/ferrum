@@ -81,6 +81,8 @@ pub(super) struct Facts {
     pub(super) shown: Option<usize>,
     /// Settings that change what is listed, such as hidden files.
     pub(super) flags: Vec<String>,
+    /// How many items are selected and how large they are, if there are several.
+    pub(super) several: Option<(String, String)>,
     /// The selected name with its size and date, when the pane is too narrow
     /// to show them in full.
     pub(super) item: Option<(String, String)>,
@@ -152,6 +154,14 @@ impl Facts {
         }
         if let Some(notice) = self.notice {
             return message(notice.tone, notice.text);
+        }
+        if let Some((count, size)) = self.several {
+            let size = Some(size).filter(|size| !size.is_empty());
+            let parts: Vec<_> = size.into_iter().chain(self.flags).collect();
+            return Message {
+                strong: count,
+                ..message(Tone::Plain, parts.join("  ·  "))
+            };
         }
         if let (Some((name, facts)), true) = (self.item, self.flags.is_empty()) {
             return Message {
@@ -240,6 +250,7 @@ mod tests {
             count: 2,
             shown: None,
             flags: vec!["Hidden files shown".into()],
+            several: Some(("2 items selected".into(), "12 KB".into())),
             item: Some(("notes.txt".into(), "12 KB".into())),
         };
         let say = |facts: &Facts| facts.clone().message();
@@ -270,6 +281,11 @@ mod tests {
         facts.notice = Some(Notice::note("Copy is not available."));
         assert_eq!(say(&facts).tone, Tone::Note);
         facts.notice = None;
+        assert_eq!(say(&facts).strong, "2 items selected");
+        assert_eq!(say(&facts).text, "12 KB  ·  Hidden files shown");
+        facts.several = Some(("2 items selected".into(), String::new()));
+        assert_eq!(say(&facts).text, "Hidden files shown");
+        facts.several = None;
         assert_eq!(say(&facts).text, "2 items  ·  Hidden files shown");
         facts.flags.clear();
         assert_eq!(say(&facts).strong, "notes.txt");
