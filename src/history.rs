@@ -1,4 +1,4 @@
-use ferrum::{BackgroundBrowser, Browser};
+use ferrum::{order::Order, BackgroundBrowser, Browser};
 use gpui::{Pixels, Point, UniformListScrollHandle};
 use std::{
     ffi::{OsStr, OsString},
@@ -16,6 +16,9 @@ pub(super) struct Position {
     path: PathBuf,
     hidden: bool,
     selected: Option<OsString>,
+    /// Finds the selected item after it was renamed elsewhere.
+    inode: Option<u64>,
+    order: Order,
     index: usize,
     offset: Point<Pixels>,
 }
@@ -23,6 +26,13 @@ pub(super) struct Position {
 impl Position {
     fn selection_on(&self, path: &Path) -> Option<&OsStr> {
         super::selection_name(&self.path, path, self.selected.as_deref())
+    }
+
+    /// The selected item under a new name.
+    fn same_item(&self, current: &Browser) -> Option<usize> {
+        let entries = current.entries().iter();
+        let inode = self.inode.filter(|_| self.path == current.path())?;
+        entries.map(|e| e.inode).position(|other| other == inode)
     }
 
     fn nearest_row(&self, current: &Browser) -> usize {
@@ -35,11 +45,15 @@ impl Position {
         state.base_handle.set_offset(self.offset);
         drop(state);
         let entries = current.entries();
-        if let Some(index) = self
-            .selected
-            .as_ref()
+        let name = self.selected.as_ref();
+        if let Some(index) = name
             .and_then(|name| entries.iter().position(|e| e.name == *name))
+            .or_else(|| self.same_item(current))
         {
+            // In another order, the saved scroll position means nothing.
+            if self.order != current.order() {
+                scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
+            }
             return index;
         }
         // The selected entry disappeared. Select its nearest surviving neighbor
@@ -65,6 +79,7 @@ pub(super) fn landing_row(
         .and_then(Path::file_name)
         .or_else(|| previous?.selection_on(current.path()))
         .and_then(|name| current.entries().iter().position(|e| e.name == name))
+        .or_else(|| previous?.same_item(current))
         .unwrap_or_else(|| {
             previous
                 .filter(|p| p.path == current.path())
@@ -93,6 +108,8 @@ impl History {
                 .entries()
                 .get(selected)
                 .map(|entry| entry.name.clone()),
+            inode: current.entries().get(selected).map(|entry| entry.inode),
+            order: current.order(),
             index: selected,
             offset: scroll.0.borrow().base_handle.offset(),
         })
@@ -311,5 +328,36 @@ mod tests {
         assert!(!history.folder(Forward).is_some());
         assert!(history.folder(Back).is_some());
         Ok(())
+    }
+
+    #[test]
+    fn the_selection_follows_its_item_through_a_new_order_and_a_new_name() -> io::Result<()> {
+        use ferrum::order::{set, Column, Order};
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("ferrum-follow-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        for (name, size) in [("a", 1), ("b", 30), ("c", 5), ("d", 20)] {
+            fs::write(root.join(name), vec![b'x'; size])?;
+        }
+        let scroll = UniformListScrollHandle::new();
+        let by_name = Browser::open(root.clone())?;
+        let on_c = History::capture(Some(&by_name), 2, &scroll).unwrap();
+
+        set(&root, Order::new(Column::Size));
+        let by_size = Browser::open(root.clone())?;
+        assert_eq!(by_size.entries()[2].name, "c");
+        assert_eq!(landing_row(Some(&on_c), None, &by_size), 2);
+        assert_eq!(on_c.restore(&by_size, &scroll), 2);
+        assert!(scroll.0.borrow().deferred_scroll_to_item.is_some());
+
+        // Renamed in another app: a different place, but the same item.
+        fs::rename(root.join("c"), root.join("z"))?;
+        set(&root, Order::new(Column::Name));
+        let renamed = Browser::open(root.clone())?;
+        let on_c = History::capture(Some(&by_name), 2, &scroll).unwrap();
+        assert_eq!(landing_row(Some(&on_c), None, &renamed), 3);
+        assert_eq!(on_c.restore(&renamed, &scroll), 3);
+        fs::remove_dir_all(root)
     }
 }

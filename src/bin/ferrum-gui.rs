@@ -1,4 +1,7 @@
-use ferrum::{BackgroundBrowser, Browser, Entry};
+use ferrum::{
+    order::{self, Column, Order},
+    BackgroundBrowser, Browser, Entry,
+};
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy,
@@ -16,6 +19,9 @@ mod benchmark;
 
 #[path = "../bar.rs"]
 mod bar;
+#[path = "../columns.rs"]
+mod columns;
+use columns::{Clock, Columns};
 #[path = "../commands.rs"]
 mod commands;
 use commands::{Id, Scope};
@@ -187,8 +193,12 @@ impl Explorer {
         let previous_id = self.browser.current().map(|b| b.directory_id);
         let position = History::capture(self.browser.current(), self.selected, &self.scroll);
         let Some(result) = self.browser.poll() else {
+            if self.browser.poll_details() {
+                cx.notify();
+            }
             return;
         };
+        self.browser.poll_details();
         self.loading = false;
         self.slow = false;
         self._slow_timer = None;
@@ -312,6 +322,14 @@ impl Explorer {
                 cx.notify();
             });
         }));
+    }
+
+    /// Sort this folder, now and whenever it is opened again.
+    fn sort(&mut self, column: Column, cx: &mut Context<Self>) {
+        if let Some(folder) = self.browser.current() {
+            order::set(folder.path(), folder.order().choose(column));
+            self.act(Action::Refresh, cx);
+        }
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -444,36 +462,25 @@ impl Explorer {
         index: usize,
         entry: &Entry,
         focused: bool,
-        wide: bool,
+        (columns, clock): (Columns, &Clock),
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const GAP: Pixels = px(7.);
+        const AFTER_NAME: Pixels = px(12.);
         let look = look(cx);
-        let git = self
-            .git
-            .as_ref()
-            .and_then(|git| git.label(&entry.name, &look));
         // Everything beside the name: margins, padding, borders and columns.
-        let mut taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + px(1.);
-        if wide {
-            taken += GAP + look.wide(92.);
-        }
-        if let Some((label, _)) = git {
-            let size = look.columns();
-            taken += GAP + toolbar::width(label, size, FontWeight::SEMIBOLD, window);
-        }
+        let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
         let name = toolbar::fit(
             &display(&entry.name),
-            self.list_width(window) - taken,
+            self.list_width(window) - taken - look.wide(columns.width()),
             look.names(),
             FontWeight::NORMAL,
             window,
         );
-        let kind = commands::Kind::of(entry);
         let selected = self.selected == index;
         let (active, idle) = (selected && focused, selected && !focused);
-        let shape = icons::for_entry(kind, &entry.name);
+        let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
         let color = if active {
             look.sel_text
         } else if shape == Icon::Folder {
@@ -481,7 +488,11 @@ impl Explorer {
         } else {
             look.text2
         };
-        let columns = if active { look.sel_text2 } else { look.text2 };
+        let git = self
+            .git
+            .as_ref()
+            .and_then(|git| git.label(&entry.name, &look));
+        let beside = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
             .map(|d| self.draggable(d, entry, cx))
@@ -490,7 +501,6 @@ impl Explorer {
             .px(px(7.))
             .flex()
             .items_center()
-            .gap(GAP)
             .rounded(px(5.))
             .border_1()
             .border_color(rgb(match selected {
@@ -524,36 +534,20 @@ impl Explorer {
                     cx.stop_propagation();
                 }),
             )
-            .child(icon(shape, look.icon(), color))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(GAP)
+                    .pr(AFTER_NAME)
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .child(icon(shape, look.icon(), color))
                     .child(name),
             )
-            .when_some(git, |d, (label, color)| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(look.columns())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if active { look.sel_text } else { color }))
-                        .child(label),
-                )
-            })
-            .when(wide, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .w(look.wide(92.))
-                        .pl_3()
-                        .text_size(look.columns())
-                        .text_color(rgb(columns))
-                        .child(kind.label()),
-                )
-            })
+            .children(columns.cells(entry, git, clock, beside, active, look))
     }
 
     /// The width of this pane's list.
@@ -614,7 +608,12 @@ impl Explorer {
             item: folder
                 .filter(|_| narrow)
                 .and_then(|b| b.entries().get(self.selected))
-                .map(|e| display(&e.name)),
+                .map(|e| {
+                    let size = e.size.map(columns::bytes);
+                    let date = e.modified.map(|time| Clock::now().say(time, false));
+                    let facts: Vec<_> = size.into_iter().chain(date).collect();
+                    (display(&e.name), facts.join("  ·  "))
+                }),
         }
     }
 
@@ -652,7 +651,10 @@ impl Render for Explorer {
         let state = self.state(cx);
         let browser = self.browser.current();
         let hidden = browser.is_some_and(Browser::hidden);
-        let wide = self.list_width(window) >= look.wide(380.);
+        let room = self.list_width(window) / look.wide(1.);
+        let sorted = browser.map_or(Column::Name, |b| b.order().column);
+        let columns = Columns::fit(room, self.git.is_some(), sorted);
+        let clock = Clock::now();
         div()
             .size_full()
             .flex()
@@ -694,7 +696,7 @@ impl Render for Explorer {
                 })
             })
             .when(count > 0, |d| {
-                d.child(
+                d.child(self.headers(columns, &state, cx)).child(
                     self.folder_menu(palette::rows(), cx).child(
                         uniform_list(
                             "files",
@@ -707,7 +709,16 @@ impl Render for Explorer {
                                 let focused = this.focus.is_focused(window);
                                 let entries = this.browser.current().unwrap().entries();
                                 range
-                                    .map(|i| this.row(i, &entries[i], focused, wide, window, cx))
+                                    .map(|i| {
+                                        this.row(
+                                            i,
+                                            &entries[i],
+                                            focused,
+                                            (columns, &clock),
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -740,6 +751,11 @@ fn main() {
         std::env::current_dir().ok(),
         std::env::home_dir(),
     );
+    // New downloads are what people look for there. The path is not opened, so
+    // macOS does not ask for access yet.
+    if let Some(home) = std::env::home_dir().and_then(|home| home.canonicalize().ok()) {
+        order::set(&home.join("Downloads"), Order::new(Column::Modified));
+    }
     Application::new()
         .with_assets(icons::Icons)
         .run(move |cx: &mut App| {

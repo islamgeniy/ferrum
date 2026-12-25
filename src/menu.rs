@@ -29,6 +29,7 @@ const FILE: Groups = &[
 const VIEW: Groups = &[
     &[Id::Split],
     &[Id::Hidden, Id::Git, Id::Reload],
+    &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
     &[Id::Larger, Id::Smaller, Id::NormalSize],
     &[Id::Commands],
 ];

@@ -75,6 +75,10 @@ commands! {
     Recover     Folder "Nearest Available Parent" ["cmd-shift-up"]         "find recover"
     Hidden      Folder "Toggle Hidden Files"      ["cmd-."]                "dotfiles show hide"
     Git         Folder "Toggle Git Status"        ["cmd-g"]                "branch changes"
+    SortName     Folder "Sort by Name"            ["cmd-ctrl-1"]           "order"
+    SortKind     Folder "Sort by Kind"            ["cmd-ctrl-2"]           "order type"
+    SortModified Folder "Sort by Modified"        ["cmd-ctrl-5"]           "order date newest"
+    SortSize     Folder "Sort by Size"            ["cmd-ctrl-6"]           "order largest"
     Larger      Window "Larger Text"              ["cmd-+", "cmd-="]       "zoom in bigger size"
     Smaller     Window "Smaller Text"             ["cmd--"]                "zoom out size"
     NormalSize  Window "Default Text Size"        ["cmd-0"]                "zoom reset"
@@ -97,16 +101,6 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::File => "File",
-            Self::Folder => "Folder",
-            Self::Package => "Package",
-            Self::Link => "Link",
-            Self::Other => "Other",
-        }
-    }
-
     pub(super) fn of(entry: &Entry) -> Self {
         if entry.package {
             Self::Package
@@ -127,6 +121,7 @@ impl Kind {
 pub(super) struct State {
     /// The open folder. None until its first listing arrives.
     folder: Option<String>,
+    order: Option<Order>,
     item: Option<(String, Kind)>,
     parent: Option<String>,
     back: Option<String>,
@@ -155,6 +150,17 @@ impl Id {
     fn edits(self) -> bool {
         use Id::*;
         matches!(self, CopyTo | MoveTo | Rename | Trash | NewFile | NewFolder)
+    }
+
+    /// The column this command sorts by.
+    fn column(self) -> Option<Column> {
+        match self {
+            Id::SortName => Some(Column::Name),
+            Id::SortKind => Some(Column::Kind),
+            Id::SortModified => Some(Column::Modified),
+            Id::SortSize => Some(Column::Size),
+            _ => None,
+        }
     }
 
     /// Holding a key must not open, edit or toggle something over and over.
@@ -197,7 +203,8 @@ impl Id {
             _ if state.loading => return Some(LOADING),
             _ => {}
         }
-        if self.edits() && state.stale {
+        let sorts = self.column().is_some();
+        if (self.edits() || sorts) && state.stale {
             return Some("Reload the folder first");
         }
         if self.command().scope != Scope::Item {
@@ -252,6 +259,20 @@ impl Id {
             Hidden => "Show names that start with a dot".into(),
             Git if state.git => "Hide Git status".into(),
             Git => format!("Show Git status for {folder}"),
+            SortName | SortKind | SortModified | SortSize => {
+                let column = self.column().unwrap_or(Column::Name);
+                let next = state
+                    .order
+                    .map_or(Order::new(column), |order| order.choose(column));
+                let (by, down, up) = match column {
+                    Column::Name => ("name", "Z to A", "A to Z"),
+                    Column::Kind => ("kind", "Z to A", "A to Z"),
+                    Column::Modified => ("date", "newest first", "oldest first"),
+                    Column::Size => ("size", "largest first", "smallest first"),
+                };
+                let way = if next.descending { down } else { up };
+                format!("Sort {folder} by {by}, {way}")
+            }
             Larger => "Make text and rows larger".into(),
             Smaller => "Make text and rows smaller".into(),
             NormalSize => "Return to the default text size".into(),
@@ -340,6 +361,7 @@ impl Explorer {
         let visit = |direction| self.history.folder(direction).map(folder_name);
         State {
             folder: folder.map(|b| folder_name(b.path())),
+            order: folder.map(Browser::order),
             item: folder
                 .and_then(|b| b.entries().get(self.selected))
                 .map(|e| (display(&e.name), Kind::of(e))),
@@ -408,6 +430,10 @@ impl Explorer {
             Id::Recover => self.act(Action::Recover, cx),
             Id::Hidden => self.act(Action::Hidden, cx),
             Id::Git => self.toggle_git(cx),
+            Id::SortName => self.sort(Column::Name, cx),
+            Id::SortKind => self.sort(Column::Kind, cx),
+            Id::SortModified => self.sort(Column::Modified, cx),
+            Id::SortSize => self.sort(Column::Size, cx),
             Id::Commands => self.toggle_palette(cx),
             Id::Split
             | Id::SwitchPane
@@ -630,6 +656,26 @@ mod tests {
         ] {
             assert_eq!(id.refusal("Select an item"), words);
         }
+    }
+
+    #[test]
+    fn sorting_says_what_comes_first_and_turns_around() {
+        let order = |order| State {
+            order: Some(order),
+            ..ready(Kind::File)
+        };
+        let by_name = order(Order::new(Column::Name));
+        assert_eq!(
+            Id::SortModified.says(&by_name),
+            "Sort Work by date, newest first"
+        );
+        assert_eq!(Id::SortName.says(&by_name), "Sort Work by name, Z to A");
+        let by_size = order(Order::new(Column::Size));
+        assert_eq!(
+            Id::SortSize.says(&by_size),
+            "Sort Work by size, smallest first"
+        );
+        assert_eq!(Id::SortSize.command().shortcut(), "⌃⌘6");
     }
 
     #[test]

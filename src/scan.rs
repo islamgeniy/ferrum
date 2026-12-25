@@ -1,6 +1,8 @@
-use super::Browser;
+use super::{read, shown, Browser};
 use std::{
+    collections::HashMap,
     fs, io,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -72,10 +74,62 @@ impl Scan {
     }
 }
 
+/// Sizes and dates that a listing still lacks. The worker reads them once the
+/// names are on screen.
+struct Missing {
+    path: PathBuf,
+    directory_id: (u64, u64),
+    hidden: bool,
+    scan: u64,
+    inodes: Vec<u64>,
+}
+
+/// One size and date for each row of the listing made by `scan`.
+struct Details {
+    scan: u64,
+    rows: Vec<(Option<u64>, Option<i64>)>,
+}
+
+impl Missing {
+    fn of(browser: &Browser, scan: u64) -> Option<Self> {
+        (!browser.detailed).then(|| Self {
+            path: browser.path.clone(),
+            directory_id: browser.directory_id,
+            hidden: browser.hidden,
+            scan,
+            inodes: browser.entries.iter().map(|entry| entry.inode).collect(),
+        })
+    }
+
+    /// None if `go_on` said to stop, or if the folder is no longer the same.
+    fn read(&self, mut go_on: impl FnMut() -> bool) -> io::Result<Option<Details>> {
+        let Some(items) = read::details(&self.path, shown(self.hidden), |_| go_on())? else {
+            return Ok(None);
+        };
+        let folder = fs::symlink_metadata(&self.path)?;
+        if (folder.dev(), folder.ino()) != self.directory_id {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        // Names that share an inode are one file, so they share these too.
+        let found: HashMap<_, _> = items
+            .into_iter()
+            .map(|item| (item.inode, (item.size, item.modified)))
+            .collect();
+        let rows = self.inodes.iter();
+        Ok(Some(Details {
+            scan: self.scan,
+            rows: rows
+                .map(|inode| found.get(inode).copied().unwrap_or_default())
+                .collect(),
+        }))
+    }
+}
+
 #[derive(Default)]
 struct Mailbox {
     pending: Option<Scan>,
-    completed: Option<io::Result<Browser>>,
+    completed: Option<(u64, io::Result<Browser>)>,
+    details: Option<Details>,
     closed: bool,
 }
 
@@ -83,6 +137,8 @@ struct Mailbox {
 /// changes only when poll accepts a successful result.
 pub struct BackgroundBrowser {
     current: Option<Browser>,
+    /// Which scan made the current listing.
+    scan: u64,
     initial: PathBuf,
     refreshing: bool,
     stale: bool,
@@ -117,30 +173,58 @@ impl BackgroundBrowser {
             .name("ferrum-scan".into())
             .spawn(move || {
                 let (lock, ready) = &*worker;
-                loop {
+                let mut missing: Option<Missing> = None;
+                for number in 1.. {
                     let job = {
                         let mut state = ready
-                            .wait_while(lock.lock().unwrap(), |s| !s.closed && s.pending.is_none())
+                            .wait_while(lock.lock().unwrap(), |s| {
+                                !s.closed && s.pending.is_none() && missing.is_none()
+                            })
                             .unwrap();
                         if state.closed {
                             return;
                         }
-                        state.pending.take().unwrap()
+                        state.pending.take()
+                    };
+                    let Some(job) = job else {
+                        // Nothing else to do, so complete the listing on screen.
+                        // A request interrupts this at the next system call.
+                        let wanted = missing.take();
+                        let idle = || {
+                            let state = lock.lock().unwrap();
+                            !state.closed && state.pending.is_none()
+                        };
+                        match wanted.as_ref().map(|wanted| wanted.read(idle)) {
+                            Some(Ok(Some(details))) => {
+                                lock.lock().unwrap().details = Some(details);
+                                notify();
+                            }
+                            // The scan that interrupted this may fail and leave
+                            // the listing on screen, so try again after it.
+                            Some(Ok(None)) => missing = wanted,
+                            _ => {}
+                        }
+                        continue;
                     };
                     let result = scan(job);
+                    let next = result.as_ref().ok().map(|b| Missing::of(b, number));
                     let mut state = lock.lock().unwrap();
                     // Only this worker consumes pending, so any queued job is newer.
                     if state.closed || state.pending.is_some() {
                         drop(state);
                         continue;
                     }
-                    state.completed = Some(result);
+                    state.completed = Some((number, result));
                     drop(state);
+                    if let Some(next) = next {
+                        missing = next;
+                    }
                     notify();
                 }
             })?;
         Ok(Self {
             current: None,
+            scan: 0,
             initial: path,
             refreshing: true,
             stale: false,
@@ -223,10 +307,11 @@ impl BackgroundBrowser {
     }
 
     pub fn poll(&mut self) -> Option<io::Result<()>> {
-        let result = self.shared.0.lock().unwrap().completed.take()?;
+        let (scan, result) = self.shared.0.lock().unwrap().completed.take()?;
         Some(match result {
             Ok(browser) => {
                 self.current = Some(browser);
+                self.scan = scan;
                 self.stale = false;
                 Ok(())
             }
@@ -235,6 +320,27 @@ impl BackgroundBrowser {
                 Err(error)
             }
         })
+    }
+
+    /// Add sizes and dates that arrived after the names. Rows do not move. True
+    /// if there were any for this listing.
+    pub fn poll_details(&mut self) -> bool {
+        let details = {
+            let mut state = self.shared.0.lock().unwrap();
+            state.details.take_if(|details| details.scan <= self.scan)
+        };
+        let (Some(details), Some(browser)) = (details, &mut self.current) else {
+            return false;
+        };
+        if details.scan != self.scan {
+            return false;
+        }
+        for (entry, (size, modified)) in browser.entries.iter_mut().zip(details.rows) {
+            entry.size = size.filter(|_| entry.kind.is_file());
+            entry.modified = modified;
+        }
+        browser.detailed = true;
+        true
     }
 }
 
@@ -258,6 +364,8 @@ mod tests {
             directory_id: (0, 0),
             path: path.into(),
             entries: Vec::new(),
+            order: crate::order::Order::new(crate::order::Column::Name),
+            detailed: true,
             hidden: false,
         })
     }
@@ -351,6 +459,8 @@ mod tests {
                     directory_id: (0, 0),
                     path,
                     entries: Vec::new(),
+                    order: crate::order::Order::new(crate::order::Column::Name),
+                    detailed: true,
                     hidden,
                 })
             },
@@ -452,5 +562,97 @@ mod tests {
         );
         assert!(browser.current().is_none());
         Ok(())
+    }
+
+    fn large_folder(label: &str, count: usize) -> io::Result<PathBuf> {
+        let root = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("ferrum-{label}-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        for i in 0..count {
+            fs::write(root.join(format!("file {i}")), vec![b'x'; i % 7])?;
+        }
+        Ok(root)
+    }
+
+    #[test]
+    fn large_folders_show_names_first_and_then_the_same_rows_with_details() -> io::Result<()> {
+        let root = large_folder("names-first", crate::LARGE * 3)?;
+        let (tx, rx) = mpsc::channel();
+        let mut browser = BackgroundBrowser::open_with_notify(root.clone(), move || {
+            let _ = tx.send(());
+        })?;
+        rx.recv_timeout(TIMEOUT).unwrap();
+        browser.poll().unwrap()?;
+        let listing = browser.current().unwrap();
+        assert!(!listing.detailed());
+        assert!(listing.entries().iter().all(|e| e.size.is_none()));
+        let names = |browser: &BackgroundBrowser| -> Vec<_> {
+            let entries = browser.current().unwrap().entries();
+            entries.iter().map(|e| e.name.clone()).collect()
+        };
+        let before = names(&browser);
+        assert_eq!(before[10], "file 10");
+
+        rx.recv_timeout(TIMEOUT).unwrap();
+        assert!(browser.poll().is_none());
+        assert!(browser.poll_details());
+        assert!(!browser.poll_details());
+        assert_eq!(names(&browser), before);
+        let listing = browser.current().unwrap();
+        assert!(listing.detailed());
+        for (i, entry) in listing.entries().iter().enumerate() {
+            assert_eq!(entry.size, Some(i as u64 % 7));
+            assert!(entry.modified.is_some());
+        }
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn details_never_reach_another_listing_and_return_after_a_failed_scan() -> io::Result<()> {
+        let root = large_folder("interrupted", crate::LARGE * 2)?;
+        fs::create_dir(root.join("inside"))?;
+        let (tx, rx) = mpsc::channel();
+        let mut browser = BackgroundBrowser::open_with_notify(root.clone(), move || {
+            let _ = tx.send(());
+        })?;
+        rx.recv_timeout(TIMEOUT).unwrap();
+        browser.poll().unwrap()?;
+
+        // Leave at once. Details of the first folder must not land in this one.
+        browser.request("1")?;
+        while browser.poll().is_none() {
+            rx.recv_timeout(TIMEOUT).unwrap();
+        }
+        assert_eq!(browser.current().unwrap().path(), root.join("inside"));
+        assert!(!browser.poll_details());
+
+        // A failed scan keeps the large listing, which still gets its details.
+        browser.ancestor(root.clone())?;
+        while browser.poll().is_none() {
+            rx.recv_timeout(TIMEOUT).unwrap();
+        }
+        fs::remove_dir(root.join("inside"))?;
+        browser.request("1")?;
+        while !browser.poll().is_some_and(|result| result.is_err()) {
+            rx.recv_timeout(TIMEOUT).unwrap();
+        }
+        while !browser.current().unwrap().detailed() {
+            browser.poll_details();
+            let _ = rx.recv_timeout(Duration::from_millis(20));
+        }
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn a_date_order_waits_for_the_details() -> io::Result<()> {
+        use crate::order::{set, Column, Order};
+        let root = large_folder("by-size", crate::LARGE * 2)?;
+        set(&root, Order::new(Column::Size));
+        let listing = Browser::open(root.clone())?;
+        assert!(listing.detailed());
+        assert_eq!(listing.order().column, Column::Size);
+        assert_eq!(listing.entries()[0].size, Some(6));
+        fs::remove_dir_all(root)
     }
 }

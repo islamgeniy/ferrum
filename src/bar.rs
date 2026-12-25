@@ -37,8 +37,9 @@ pub(super) struct Facts {
     pub(super) count: usize,
     /// Settings that change what is listed, such as hidden files.
     pub(super) flags: Vec<String>,
-    /// The selected name, when the pane is too narrow to show it in full.
-    pub(super) item: Option<String>,
+    /// The selected name with its size and date, when the pane is too narrow
+    /// to show them in full.
+    pub(super) item: Option<(String, String)>,
 }
 
 fn message(tone: Tone, text: impl Into<String>) -> Message {
@@ -89,10 +90,10 @@ impl Facts {
         if let Some(notice) = self.notice {
             return message(Tone::Good, notice);
         }
-        if let (Some(item), true) = (self.item, self.flags.is_empty()) {
+        if let (Some((name, facts)), true) = (self.item, self.flags.is_empty()) {
             return Message {
-                strong: item,
-                ..message(Tone::Plain, "")
+                strong: name,
+                ..message(Tone::Plain, facts)
             };
         }
         let count = match self.count {
@@ -159,7 +160,7 @@ mod tests {
             notice: Some("Copied".into()),
             count: 2,
             flags: vec!["Hidden files shown".into()],
-            item: Some("notes.txt".into()),
+            item: Some(("notes.txt".into(), "12 KB".into())),
         };
         let say = |facts: &Facts| facts.clone().message();
         assert_eq!(
@@ -184,6 +185,7 @@ mod tests {
         assert_eq!(say(&facts).text, "2 items  ·  Hidden files shown");
         facts.flags.clear();
         assert_eq!(say(&facts).strong, "notes.txt");
+        assert_eq!(say(&facts).text, "12 KB");
         facts.item = None;
         facts.count = 1;
         assert_eq!(say(&facts).text, "1 item");
