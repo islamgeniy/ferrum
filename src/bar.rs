@@ -31,6 +31,8 @@ pub(super) struct Facts {
     pub(super) error: Option<String>,
     /// A change that did not work out, in any tab.
     pub(super) failure: Option<String>,
+    /// What keys do while the sidebar has them.
+    pub(super) sidebar: Option<String>,
     /// More about a search, or about a preview while it covers the list.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
@@ -39,6 +41,8 @@ pub(super) struct Facts {
     pub(super) stale: bool,
     pub(super) notice: Option<String>,
     pub(super) count: usize,
+    /// How many of them a filter shows.
+    pub(super) shown: Option<usize>,
     /// Settings that change what is listed, such as hidden files.
     pub(super) flags: Vec<String>,
     /// The selected name with its size and date, when the pane is too narrow
@@ -86,6 +90,10 @@ impl Facts {
                 ..message(Tone::Error, failure)
             };
         }
+        // An answer to a key press comes before the help.
+        if let (Some(help), None) = (self.sidebar, &self.notice) {
+            return message(Tone::Plain, help);
+        }
         if let Some(cover) = self.cover {
             return message(Tone::Plain, cover);
         }
@@ -115,9 +123,11 @@ impl Facts {
                 ..message(Tone::Plain, facts)
             };
         }
-        let parts: Vec<_> = std::iter::once(items(self.count))
-            .chain(self.flags)
-            .collect();
+        let count = match self.shown {
+            Some(shown) => format!("{} of {} shown", grouped(shown), grouped(self.count)),
+            None => items(self.count),
+        };
+        let parts: Vec<_> = std::iter::once(count).chain(self.flags).collect();
         message(Tone::Plain, parts.join("  ·  "))
     }
 }
@@ -148,23 +158,25 @@ pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
             (Id::CopyTo, "Copy"),
             (Id::MoveTo, "Move"),
             (Id::Split, "One pane"),
-            (Id::Search, "Search"),
+            (Id::GoTo, "Go to folder"),
             (Id::Commands, "Commands"),
         ]
     } else {
         vec![
+            (Id::GoTo, "Go to folder"),
+            (Id::Filter, "Filter"),
             (Id::Search, "Search"),
             (Id::CopyTo, "Copy"),
-            (Id::Rename, "Rename"),
             (Id::Split, "Two panes"),
             (Id::Commands, "Commands"),
         ]
     };
     if width < 540. {
-        hints.drain(1..3);
+        hints.remove(3);
+        hints.remove(1);
     }
     if width >= 740. {
-        hints.push((Id::CopyPath, "Copy path"));
+        hints.push((Id::OpenBeside, "Open in other pane"));
     }
     hints
 }
@@ -179,12 +191,14 @@ mod tests {
             closing: true,
             error: Some("Copy failed".into()),
             failure: Some("photo did not reach Work".into()),
+            sidebar: None,
             cover: Some("3 found".into()),
             loading: true,
             listed: true,
             stale: true,
             notice: Some("Copied".into()),
             count: 2,
+            shown: None,
             flags: vec!["Hidden files shown".into()],
             item: Some(("notes.txt".into(), "12 KB".into())),
         };
@@ -220,6 +234,9 @@ mod tests {
         facts.item = None;
         facts.count = 1;
         assert_eq!(say(&facts).text, "1 item");
+        facts.count = 1_200;
+        facts.shown = Some(3);
+        assert_eq!(say(&facts).text, "3 of 1,200 shown");
     }
 
     #[test]
@@ -264,7 +281,7 @@ mod tests {
                 assert!(hints
                     .iter()
                     .all(|(id, _)| !id.command().shortcut().is_empty()));
-                assert!(hints.len() <= if width < 540. { 3 } else { 6 });
+                assert!(hints.len() <= if width < 540. { 4 } else { 7 });
                 assert!(hints.iter().any(|(id, _)| *id == Id::Commands));
             }
         }

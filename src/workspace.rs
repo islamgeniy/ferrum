@@ -1,4 +1,5 @@
 use super::{
+    arrange::Arrangement,
     bar::{hints, Tone},
     toolbar::{tip, tool, Face},
     *,
@@ -10,7 +11,7 @@ use std::time::Duration;
 const HOLD: Duration = Duration::from_millis(350);
 
 // Retain each complete view, including its own scanner, focus and scroll handle.
-struct Pane<T> {
+pub(super) struct Pane<T> {
     tabs: Vec<T>,
     active: usize,
 }
@@ -22,7 +23,7 @@ impl<T> Pane<T> {
             active: 0,
         }
     }
-    fn current(&self) -> &T {
+    pub(super) fn current(&self) -> &T {
         &self.tabs[self.active]
     }
     fn add(&mut self, tab: T) {
@@ -46,22 +47,35 @@ impl<T> Pane<T> {
 }
 
 pub(super) struct Workspace {
-    panes: Vec<Pane<Entity<Explorer>>>,
-    active: usize,
-    split: bool,
+    pub(super) panes: Vec<Pane<Entity<Explorer>>>,
+    pub(super) active: usize,
+    pub(super) split: bool,
+    pub(super) sidebar: sidebar::Sidebar,
+    /// The volumes when tabs were told about them last.
+    volumes: Vec<volumes::Volume>,
     title: String,
     /// Shortcuts are on screen because ⌘ is held.
-    hints: bool,
+    pub(super) hints: bool,
     /// They have been seen, so the bar no longer mentions them.
     knows_hints: bool,
     hold: Option<Task<()>>,
     work: work::Shared,
     /// Someone closed the window while a change was running.
     closing: bool,
+    /// The panes and the size of the window as they were saved last.
+    layout: state::Layout,
+    size: (f32, f32),
 }
 
 impl Workspace {
-    pub(super) fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Open the tabs of `layout`, which has at least one. `problem` is something to
+    /// tell people first.
+    pub(super) fn new(
+        layout: state::Layout,
+        problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |v, cx| v.may_close(cx)).unwrap_or(true)
@@ -75,18 +89,94 @@ impl Workspace {
         let work = cx.new(|_| work::Work::default());
         cx.observe(&work, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&work, window, Self::finished).detach();
-        let first = Self::tab(path, &work, window, cx);
-        Self {
-            panes: vec![Pane::new(first)],
-            active: 0,
-            split: false,
+        // Changes that others make to the saved folders show up in the sidebar.
+        cx.observe_global::<state::Memory>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<volumes::Volumes>(Self::volumes_changed)
+            .detach();
+        let mut panes = Vec::new();
+        for pane in &layout.panes {
+            let tabs = pane.folders.iter();
+            let tabs = tabs.map(|folder| Self::tab(folder.clone(), &work, window, cx));
+            panes.push(Pane {
+                tabs: tabs.collect(),
+                active: pane.active,
+            });
+        }
+        let mut this = Self {
+            panes,
+            active: layout.active,
+            split: layout.split,
+            sidebar: sidebar::Sidebar::new(cx),
+            volumes: volumes::get(cx).to_vec(),
             title: String::new(),
             hints: false,
-            knows_hints: false,
+            knows_hints: state::get(cx).hints,
             hold: None,
             work,
             closing: false,
+            layout,
+            size: (0., 0.),
+        };
+        this.focus(this.active, window, cx);
+        let tab = this.panes[this.active].current();
+        tab.update(cx, |tab, _| tab.error = problem);
+        this
+    }
+
+    /// A volume came or went. Tabs on it have to notice.
+    fn volumes_changed(&mut self, cx: &mut Context<Self>) {
+        let new = volumes::get(cx).to_vec();
+        let old = std::mem::replace(&mut self.volumes, new.clone());
+        let changed = old.iter().filter(|volume| !new.contains(volume));
+        let changed = changed.chain(new.iter().filter(|volume| !old.contains(volume)));
+        let changed: Vec<_> = changed.map(|volume| volume.path.clone()).collect();
+        for tab in self.all_tabs().cloned().collect::<Vec<_>>() {
+            let path = tab.read(cx).path().to_owned();
+            let affected = changed.iter().any(|volume| {
+                // Every path is on the startup volume, and that one stays.
+                volume.parent().is_some() && path.starts_with(volume)
+            });
+            if affected {
+                tab.update(cx, |tab, cx| tab.refresh_quietly(cx));
+            }
         }
+        cx.notify();
+    }
+
+    /// Save which folders are open, so that the next launch goes on from here.
+    fn remember(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let panes = self.panes.iter().map(|pane| state::Tabs {
+            folders: pane
+                .tabs
+                .iter()
+                .map(|tab| tab.read(cx).path().to_owned())
+                .collect(),
+            active: pane.active,
+        });
+        let layout = state::Layout {
+            panes: panes.collect(),
+            active: self.active,
+            split: self.split,
+        };
+        let view = window.viewport_size();
+        let size = (f32::from(view.width), f32::from(view.height));
+        if (&layout, size) == (&self.layout, self.size) {
+            return;
+        }
+        self.layout = layout.clone();
+        self.size = size;
+        // This runs while the window is drawn. Tell others afterwards.
+        cx.defer(move |cx| {
+            state::change(cx, |saved| {
+                saved.window = Some(size);
+                // JSON holds text. A path that is not text would spoil the file.
+                let folders = layout.panes.iter().flat_map(|pane| &pane.folders);
+                if folders.into_iter().all(|folder| folder.to_str().is_some()) {
+                    saved.layout = layout;
+                }
+            })
+        });
     }
 
     fn tab(
@@ -97,7 +187,26 @@ impl Workspace {
     ) -> Entity<Explorer> {
         let tab = cx.new(|cx| Explorer::new(path, work.clone(), window, cx));
         cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&tab, window, Self::asked).detach();
         tab
+    }
+
+    fn asked(
+        &mut self,
+        tab: &Entity<Explorer>,
+        ask: &Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = self.panes.iter().position(|pane| pane.current() == tab);
+        match (ask, side) {
+            (Ask::Focus, Some(side)) => self.focus(side, window, cx),
+            // Only the focused tab can ask for this.
+            (Ask::Beside(visit), Some(side)) if side == self.active => {
+                self.open_beside(visit.clone(), window, cx)
+            }
+            _ => {}
+        }
     }
 
     fn all_tabs(&self) -> impl Iterator<Item = &Entity<Explorer>> {
@@ -167,27 +276,23 @@ impl Workspace {
         } else {
             vec![here]
         };
+        let stacked = self.arrangement(window, cx).stacked;
         if let Some(side) = sides.into_iter().find(shown) {
             let tab = self.panes[side].current().clone();
-            return tab.update(cx, |view, cx| view.show(&item, window, cx));
+            tab.update(cx, |view, cx| view.show(&item, window, cx));
+            // With one list on screen, the result is only in view over there.
+            if side != here && stacked {
+                self.focus(side, window, cx);
+            }
+            return;
         }
-        if window.viewport_size().width < look(cx).wide(600.) {
+        let narrow = window.viewport_size().width < look(cx).wide(600.);
+        if narrow {
             let tab = self.panes[here].current().clone();
-            return tab.update(cx, |view, cx| view.visit(&item, window, cx));
+            let visit = go::Visit::Show(item);
+            return tab.update(cx, |view, cx| view.visit(visit, false, window, cx));
         }
-        let there = if self.panes.len() == 1 {
-            let folder = item.parent().unwrap_or(&item).to_owned();
-            let tab = Self::tab(folder, &self.work, window, cx);
-            tab.update(cx, |view, _| view.reveal = Some(item));
-            self.panes.push(Pane::new(tab));
-            here
-        } else {
-            let tab = self.panes[1 - here].current().clone();
-            tab.update(cx, |view, cx| view.visit(&item, window, cx));
-            here
-        };
-        self.split = true;
-        self.focus(there, window, cx);
+        self.open_beside(go::Visit::Show(item), window, cx);
     }
 
     /// A click keeps the window open. Menus and overlays hide a click from the
@@ -208,14 +313,16 @@ impl Workspace {
         gpui::canvas(|_, _, _| (), listen).absolute().size_0()
     }
 
-    fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
+        self.sidebar.focused = false;
         for pane in &self.panes {
             let (tab, tabs) = (pane.current(), pane.tabs.len());
             let view = tab.read(cx);
-            if (view.split, view.tabs) != (self.split, tabs) {
+            if (view.split, view.tabs, view.aside) != (self.split, tabs, false) {
                 tab.update(cx, |view, cx| {
                     view.split = self.split;
+                    view.aside = false;
                     view.tabs = tabs;
                     cx.notify()
                 });
@@ -247,12 +354,33 @@ impl Workspace {
             self.panes.push(Pane::new(second));
         }
         self.split = !self.split;
-        let side = if self.split {
-            1 - self.active
+        // The second pane opens beside this one. The focus stays.
+        self.focus(self.active, window, cx);
+    }
+
+    /// Go somewhere in the other pane, which opens if it is closed. This only
+    /// navigates. The focus stays where it is.
+    pub(super) fn open_beside(
+        &mut self,
+        visit: go::Visit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.active;
+        if self.panes.len() == 1 {
+            let (folder, item) = match visit {
+                go::Visit::Open(folder) => (folder, None),
+                go::Visit::Show(item) => (item.parent().unwrap_or(&item).to_owned(), Some(item)),
+            };
+            let tab = Self::tab(folder, &self.work, window, cx);
+            tab.update(cx, |tab, _| tab.reveal = item);
+            self.panes.push(Pane::new(tab));
         } else {
-            self.active
-        };
-        self.focus(side, window, cx);
+            let tab = self.panes[1 - here].current().clone();
+            tab.update(cx, |tab, cx| tab.visit(visit, false, window, cx));
+        }
+        self.split = true;
+        self.focus(here, window, cx);
     }
 
     fn close(&mut self, side: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,11 +414,15 @@ impl Workspace {
             Id::CloseTab => self.close(side, self.panes[side].active, window, cx),
             Id::Split => self.toggle(window, cx),
             Id::SwitchPane => self.focus(1 - side, window, cx),
+            Id::Sidebar => self.toggle_sidebar(window, cx),
+            Id::GoSidebar if self.sidebar.focused => self.leave_sidebar(window, cx),
+            Id::GoSidebar => self.focus_sidebar(window, cx),
             Id::NextTab | Id::PreviousTab => {
                 self.panes[side].cycle(id == Id::PreviousTab);
                 self.focus(side, window, cx);
             }
             Id::ShowResult => self.show_result(window, cx),
+            Id::Forget => self.forget(window, cx),
             Id::Larger => self.resize(look(cx).step + 1, cx),
             Id::Smaller => self.resize(look(cx).step.saturating_sub(1), cx),
             Id::NormalSize => self.resize(0, cx),
@@ -298,8 +430,36 @@ impl Workspace {
         }
     }
 
+    /// Ask, then forget the folders that were opened. Pinned folders stay.
+    fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Clear remembered folders?",
+            Some("Go to Folder and Recent start empty. Pinned folders and your files stay."),
+            &["Cancel", "Clear"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+                state::clear(home.as_deref(), cx);
+                let tab = this.panes[this.active].current().clone();
+                tab.update(cx, |tab, cx| {
+                    tab.notice = Some("Remembered folders cleared".into());
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     fn resize(&mut self, step: usize, cx: &mut Context<Self>) {
         let ratio = theme::set_step(step, cx);
+        let step = look(cx).step;
+        state::change(cx, |saved| saved.text = step);
         for tab in self.panes.iter().flat_map(|p| &p.tabs) {
             tab.update(cx, |view, cx| view.rescale(ratio, cx));
         }
@@ -325,6 +485,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.hints = true;
                 this.knows_hints = true;
+                state::change(cx, |saved| saved.hints = true);
                 cx.notify();
             });
         }));
@@ -347,8 +508,27 @@ impl Workspace {
             let tab = self.panes[self.active].current().read(cx);
             let Some(command) = commands::for_key(key)
                 .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
-                .filter(|c| c.id != Id::SwitchPane || (self.split && !tab.has_overlay()))
+                .filter(|c| match c.id {
+                    // In the sidebar, Tab goes back to the list.
+                    Id::SwitchPane => self.split && !tab.has_overlay() && !self.sidebar.focused,
+                    Id::GoSidebar => !tab.has_overlay(),
+                    _ => true,
+                })
             else {
+                let number = key
+                    .key
+                    .parse()
+                    .ok()
+                    .filter(|number| (1..=9).contains(number));
+                let bare = gpui::Modifiers::command() == key.modifiers;
+                let free = tab.item_menu.is_none() && !tab.has_overlay() && !tab.busy;
+                if let Some(number) = number.filter(|_| bare && free) {
+                    if !menu::held(event) {
+                        self.open_pin(number, window, cx);
+                    }
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
                 return;
             };
             if command.id.repeats() || !menu::held(event) {
@@ -369,6 +549,17 @@ impl Workspace {
             tool(id, face, on, &state, look)
                 .on_click(cx.listener(move |this, _, window, cx| this.click(id, window, cx)))
         };
+        // With another folder over there, an arrow points at it.
+        let target = tab.read(cx).beside.is_some() && state.beside_ready();
+        let arrow = if self.active == 0 {
+            Icon::ToRight
+        } else {
+            Icon::ToLeft
+        };
+        let toward = |word, alone| match target {
+            true => Face::Toward(word, arrow),
+            false => Face::Text(alone),
+        };
         let middle = if self.split {
             div()
                 .flex_1()
@@ -382,14 +573,16 @@ impl Workspace {
                         .h(px(16.))
                         .bg(rgb(look.separator)),
                 )
-                .child(button(Id::CopyTo, Face::Text("Copy…"), false, cx))
-                .child(button(Id::MoveTo, Face::Text("Move…"), false, cx))
+                .child(button(Id::CopyTo, toward("Copy", "Copy…"), false, cx))
+                .child(button(Id::MoveTo, toward("Move", "Move…"), false, cx))
                 .into_any_element()
         } else {
             let max = if width < px(560.) { 3 } else { 5 };
             // What the buttons and the space between them leave.
-            let room = width - px(if width < px(600.) { 190. } else { 230. });
-            tab.update(cx, |view, cx| view.path_view(max, room, true, window, cx))
+            let room = width - px(if width < px(600.) { 220. } else { 260. });
+            tab.update(cx, |view, cx| {
+                view.path_view(max, room, true, true, window, cx)
+            })
         };
         div()
             .flex()
@@ -401,6 +594,7 @@ impl Workspace {
             .bg(rgb(look.chrome))
             .border_b_1()
             .border_color(rgb(look.separator))
+            .child(button(Id::Sidebar, Face::Icon(Icon::Sidebar), false, cx))
             .child(button(Id::Back, Face::Icon(Icon::Back), false, cx))
             .child(button(Id::Forward, Face::Icon(Icon::Forward), false, cx))
             .child(middle)
@@ -514,10 +708,20 @@ impl Workspace {
     }
 
     /// With two panes, each shows its own path. The focused one is marked.
-    fn header(&self, side: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        side: usize,
+        arrangement: Arrangement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let look = look(cx);
         let focused = self.active == side;
-        let width = window.viewport_size().width / 2.;
+        let width = px(if arrangement.stacked {
+            arrangement.pane / 2.
+        } else {
+            arrangement.pane
+        });
         let max = match width {
             w if w < px(270.) => 1,
             w if w < px(430.) => 2,
@@ -528,9 +732,19 @@ impl Workspace {
             let view = tab.read(cx);
             (view.browser.stale(), view.slow)
         };
-        let room = width - px(if stale || loading { 110. } else { 24. });
+        // Copy and Move aim at the pane that does not have the focus.
+        let target = !focused && !stale && !loading && {
+            let active = self.panes[self.active].current().read(cx);
+            active.beside.is_some() && active.beside_waits.is_none()
+        };
+        let room = width
+            - px(if stale || target || (loading && !focused) {
+                110.
+            } else {
+                24.
+            });
         let path = tab.update(cx, |view, cx| {
-            view.path_view(max, room, focused, window, cx)
+            view.path_view(max, room, focused, false, window, cx)
         });
         div()
             .relative()
@@ -543,7 +757,8 @@ impl Workspace {
             .bg(rgb(if focused { look.list } else { look.chrome }))
             .border_b_1()
             .border_color(rgb(look.separator))
-            .when(focused, |d| {
+            // The sidebar has a line of its own while it has the keys.
+            .when(focused && !self.sidebar.focused, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -569,6 +784,15 @@ impl Workspace {
                         .child("Unavailable"),
                 )
             })
+            .when(target, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(rgb(look.text2))
+                        .child("Copy target"),
+                )
+            })
             .when(loading && !focused, |d| {
                 d.child(
                     div()
@@ -580,10 +804,39 @@ impl Workspace {
             })
     }
 
+    /// In a narrow window both headers stay, so that the target of a copy keeps
+    /// its name on screen.
+    fn headers(
+        &self,
+        arrangement: Arrangement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let border = look(cx).border;
+        let mut line = div().flex().flex_none();
+        for side in 0..2 {
+            line = line.child(
+                div()
+                    .id(("header", side))
+                    .flex_1()
+                    .min_w_0()
+                    .when(side == 1, |d| d.border_l_1().border_color(rgb(border)))
+                    .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                        if this.active != side || this.sidebar.focused {
+                            this.focus(side, window, cx);
+                        }
+                    }))
+                    .child(self.header(side, arrangement, window, cx)),
+            );
+        }
+        line
+    }
+
     fn pane(
         &self,
         side: usize,
         tabs: bool,
+        arrangement: Arrangement,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -596,12 +849,14 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, w, cx| {
-                if this.active != side {
+                if this.active != side || this.sidebar.focused {
                     this.focus(side, w, cx);
                 }
             }))
             .when(tabs, |d| d.child(self.tabs(side, cx)))
-            .when(self.split, |d| d.child(self.header(side, window, cx)))
+            .when(self.split && !arrangement.stacked, |d| {
+                d.child(self.header(side, arrangement, window, cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -621,7 +876,7 @@ impl Workspace {
         let show_hints = self.hints && !covered;
         let facts = bar::Facts {
             closing: self.closing,
-            ..view.facts(window, cx)
+            ..view.facts(cx)
         };
         let mut message = facts.message();
         let work = self.work.read(cx);
@@ -799,29 +1054,63 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.remember(window, cx);
         let look = look(cx);
         let view = self.panes[self.active].current().read(cx);
         let title = commands::folder_name(view.path());
-        let state = view.state(cx);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
         }
+        let arrangement = self.arrangement(window, cx);
+        let both = self.split && !arrangement.stacked;
         let sides: Vec<_> = (0..self.panes.len())
-            .filter(|&side| self.split || self.active == side)
+            .filter(|&side| both || self.active == side)
             .collect();
         let tabs = sides.iter().any(|&side| self.panes[side].tabs.len() > 1);
         // Overlays start below the column titles.
-        let above = if tabs { 28. } else { 0. } + if self.split { 28. } else { 0. };
+        let above = if tabs { 28. } else { 0. } + if both { 28. } else { 0. };
         let top = px(above + look.row() + 6.);
         let tab = self.panes[self.active].current().clone();
-        let overlay = tab.update(cx, |view, cx| view.overlay(top, window, cx));
-        let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden();
+        for &side in &sides {
+            let tab = self.panes[side].current().clone();
+            let other = self.panes.get(1 - side).filter(|_| self.split);
+            let other = other.map(|pane| pane.current().read(cx));
+            let beside = other.map(|other| other.path().to_owned());
+            let waits = other.and_then(|other| match other {
+                other if other.loading => Some("Other pane is still loading"),
+                other if other.browser.stale() || other.browser.current().is_none() => {
+                    Some("The folder in the other pane is unavailable")
+                }
+                _ => None,
+            });
+            tab.update(cx, |tab, _| {
+                tab.width = px(arrangement.pane);
+                tab.beside = beside.filter(|beside| beside != tab.path());
+                tab.beside_waits = waits;
+            });
+        }
+        let state = self.panes[self.active].current().read(cx).state(cx);
+        // The headers of both panes are above the lists in a narrow window.
+        let start = px(if arrangement.stacked { 36. + 28. } else { 36. });
+        let overlay = tab.update(cx, |view, cx| view.overlay(top, start, window, cx));
+        let sidebar = self.sidebar_view(arrangement, cx);
+        let (docked, over) = match sidebar {
+            Some(view) if arrangement.docked => (Some(view), None),
+            view => (None, view),
+        };
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .children(docked);
         for side in sides {
-            if side == 1 && self.split {
+            if side == 1 && both {
                 body = body.child(div().flex_none().w(px(1.)).h_full().bg(rgb(look.border)));
             }
-            body = body.child(self.pane(side, tabs, window, cx));
+            body = body.child(self.pane(side, tabs, arrangement, window, cx));
         }
         div()
             .size_full()
@@ -844,7 +1133,12 @@ impl Render for Workspace {
                 }
             }))
             .child(self.toolbar(window, cx))
-            .child(body.children(overlay))
+            .children(
+                arrangement
+                    .stacked
+                    .then(|| self.headers(arrangement, window, cx)),
+            )
+            .child(body.children(over).children(overlay))
             .child(self.bar(window, cx))
             .child(self.any_click(cx))
     }

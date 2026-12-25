@@ -8,22 +8,23 @@ use gpui::{anchored, deferred, point, Div, MouseButton, MouseDownEvent, Pixels, 
 type Groups = &'static [&'static [Id]];
 
 pub(super) const ITEM: Groups = &[
-    &[Id::Open],
+    &[Id::Open, Id::OpenBeside],
     &[Id::CopyTo, Id::MoveTo, Id::Rename],
     &[Id::Preview, Id::QuickLook, Id::Contents],
-    &[Id::CopyPath],
+    &[Id::CopyPath, Id::Pin],
     &[Id::Trash],
 ];
 
 pub(super) const FOLDER: Groups = &[
     &[
+        Id::Filter,
         Id::Search,
         Id::NewFile,
         Id::NewFolder,
         Id::Reload,
         Id::Terminal,
     ],
-    &[Id::Up, Id::Hidden, Id::Git],
+    &[Id::Up, Id::Pin, Id::Hidden, Id::Git],
 ];
 
 pub(super) struct ItemMenu {
@@ -85,18 +86,14 @@ impl Explorer {
     }
 
     pub(super) fn item_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
-        let empty = self
-            .browser
-            .current()
-            .is_none_or(|b| b.entries().is_empty());
-        if empty {
+        let Some(row) = self.row_of(self.selected) else {
             return;
-        }
+        };
         // Rows have a fixed height, so the selected one can be found from the
         // scroll position. It may be scrolled out of view.
         let list = self.scroll.0.borrow().base_handle.clone();
         let bounds = list.bounds();
-        let below = px(look(cx).row() * (self.selected + 1) as f32) + list.offset().y;
+        let below = px(look(cx).row() * (row + 1) as f32) + list.offset().y;
         let at = bounds.origin + point(px(40.), below.clamp(px(0.), bounds.size.height));
         self.open_item_menu(at, ITEM, cx);
         self.step_item_menu(true, cx);
@@ -227,7 +224,8 @@ mod tests {
             ids.retain(|&id| id != command.id);
             assert_eq!(ids.len() + 1, count, "{}", command.title);
         }
-        assert!(ids.is_empty(), "{ids:?}");
+        // This one also works without a selected item.
+        assert_eq!(ids, [Id::Pin]);
         assert!(FOLDER
             .concat()
             .iter()

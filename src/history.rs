@@ -19,6 +19,8 @@ pub(super) struct Position {
     /// Finds the selected item after it was renamed elsewhere.
     inode: Option<u64>,
     order: Order,
+    /// Only some rows were shown, so the scroll position means nothing now.
+    filtered: bool,
     index: usize,
     offset: Point<Pixels>,
 }
@@ -28,12 +30,20 @@ impl Position {
         &self.path
     }
 
+    pub(super) fn filtered(self, filtered: bool) -> Self {
+        Self { filtered, ..self }
+    }
+
     /// Whether this is the item that was selected.
     pub(super) fn is_on(&self, entry: Option<&ferrum::Entry>) -> bool {
         entry.is_some_and(|entry| Some(entry.inode) == self.inode)
     }
 
-    fn selection_on(&self, path: &Path) -> Option<&OsStr> {
+    pub(super) fn selected(&self) -> Option<&OsStr> {
+        self.selected.as_deref()
+    }
+
+    pub(super) fn selection_on(&self, path: &Path) -> Option<&OsStr> {
         super::selection_name(&self.path, path, self.selected.as_deref())
     }
 
@@ -60,7 +70,7 @@ impl Position {
             .or_else(|| self.same_item(current))
         {
             // In another order, the saved scroll position means nothing.
-            if self.order != current.order() {
+            if self.filtered || self.order != current.order() {
                 scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
             }
             return index;
@@ -119,6 +129,7 @@ impl History {
                 .map(|entry| entry.name.clone()),
             inode: current.entries().get(selected).map(|entry| entry.inode),
             order: current.order(),
+            filtered: false,
             index: selected,
             offset: scroll.0.borrow().base_handle.offset(),
         })

@@ -34,6 +34,13 @@ icons! {
     Running r#"<path d="M8 2.2A5.8 5.8 0 1 1 2.2 8"/>"#
     Ascending r#"<path d="m5 9.5 3-3 3 3"/>"#
     Descending r#"<path d="m5 6.5 3 3 3-3"/>"#
+    Filter r#"<path d="M2.5 3.5h11L9.4 8.5v4.2L6.6 11.2V8.5Z"/>"#
+    Go r#"<path d="M2 12.8V4.3h4l1.4 1.5H14v2M7 11.4h6.6M11 8.8l2.6 2.6L11 14"/>"#
+    Sidebar r#"<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.2 3v10M3.8 5.6h.7M3.8 7.6h.7"/>"#
+    Disk r#"<rect x="1.8" y="8.8" width="12.4" height="4.4" rx="1.2"/><path d="M2.3 9 4.3 3.6h7.4L13.7 9M11.6 11v.1"/>"#
+    DiskOff r#"<rect x="1.8" y="8.8" width="12.4" height="4.4" rx="1.2"/><path d="M2.3 9 4.3 3.6h7.4L13.7 9M11.6 11v.1M2 2l12 12.4"/>"#
+    ToRight r#"<path d="M3 8h9.8M9 4.3 12.8 8 9 11.7"/>"#
+    ToLeft r#"<path d="M13 8H3.2M7 4.3 3.2 8 7 11.7"/>"#
     Prompt r#"<path d="m5.5 4 4 4-4 4"/>"#
     File r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/>"#
     Text r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/><path d="M5.7 8.2h4.6M5.7 10.8h4.6"/>"#

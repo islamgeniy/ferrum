@@ -4,8 +4,9 @@ use ferrum::{
 };
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
-    EntityId, FocusHandle, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    ScrollStrategy, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    EntityId, EventEmitter, FocusHandle, FontWeight, Global, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, Pixels, ScrollStrategy, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions,
 };
 use std::{
     ffi::OsStr,
@@ -17,6 +18,8 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../arrange.rs"]
+mod arrange;
 #[path = "../bar.rs"]
 mod bar;
 #[path = "../columns.rs"]
@@ -34,6 +37,8 @@ mod file_actions;
 use file_actions::Edit;
 #[path = "../git_status.rs"]
 mod git_status;
+#[path = "../go.rs"]
+mod go;
 #[path = "../history.rs"]
 mod history;
 #[path = "../icons.rs"]
@@ -43,12 +48,16 @@ use icons::{icon, Icon};
 mod item_menu;
 #[path = "../menu.rs"]
 mod menu;
+#[path = "../narrow.rs"]
+mod narrow;
 #[path = "../open_app.rs"]
 mod open_app;
 #[path = "../overlay.rs"]
 mod overlay;
 #[path = "../palette.rs"]
 mod palette;
+#[path = "../places.rs"]
+mod places;
 #[path = "../preview.rs"]
 mod preview;
 #[path = "../quick_look.rs"]
@@ -59,14 +68,22 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../sidebar.rs"]
+mod sidebar;
+#[path = "../state.rs"]
+mod state;
 #[path = "../theme.rs"]
 mod theme;
 use theme::look;
 #[path = "../toolbar.rs"]
 mod toolbar;
 use toolbar::button;
+#[path = "../transfer.rs"]
+mod transfer;
 #[path = "../trash_dialog.rs"]
 mod trash_dialog;
+#[path = "../volumes.rs"]
+mod volumes;
 #[path = "../work.rs"]
 mod work;
 #[path = "../workspace.rs"]
@@ -83,8 +100,20 @@ struct Explorer {
     item_menu: Option<item_menu::ItemMenu>,
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
+    go: Option<go::Go>,
+    confirm: Option<transfer::Confirm>,
+    /// The folder in the other pane, if both are on screen.
+    beside: Option<PathBuf>,
+    /// Why nothing can be copied there now.
+    beside_waits: Option<&'static str>,
+    /// A folder that somebody asked for by name.
+    going: Option<PathBuf>,
     history: History,
     split: bool,
+    /// The sidebar has the keys.
+    aside: bool,
+    /// How wide the pane is.
+    width: Pixels,
     /// Tabs in this pane.
     tabs: usize,
     browser: BackgroundBrowser,
@@ -92,7 +121,10 @@ struct Explorer {
     wake: async_channel::Sender<()>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// An entry of the listing. Read it with `selected_entry`, which knows about
+    /// the filter.
     selected: usize,
+    narrow: narrow::Narrow,
     loading: bool,
     /// The folder is being read again after a change, without anybody asking.
     quiet: bool,
@@ -114,6 +146,16 @@ struct Explorer {
 struct Clicked(Option<(EntityId, u64)>);
 
 impl Global for Clicked {}
+
+/// What a tab asks of the window around it.
+enum Ask {
+    /// Give this tab the keys.
+    Focus,
+    /// Go somewhere in the other pane. The focus stays here.
+    Beside(go::Visit),
+}
+
+impl EventEmitter<Ask> for Explorer {}
 
 fn open(path: PathBuf, wake: async_channel::Sender<()>) -> io::Result<BackgroundBrowser> {
     BackgroundBrowser::open_with_notify(path, move || {
@@ -188,8 +230,15 @@ impl Explorer {
             item_menu: None,
             preview: None,
             search: None,
+            go: None,
+            confirm: None,
+            beside: None,
+            beside_waits: None,
+            going: None,
             history: History::default(),
             split: false,
+            aside: false,
+            width: px(0.),
             tabs: 1,
             browser,
             initial,
@@ -197,6 +246,7 @@ impl Explorer {
             focus,
             scroll: UniformListScrollHandle::new(),
             selected: 0,
+            narrow: narrow::Narrow::default(),
             loading: true,
             quiet: false,
             again: false,
@@ -218,7 +268,9 @@ impl Explorer {
 
     fn complete(&mut self, cx: &mut Context<Self>) {
         let previous_id = self.browser.current().map(|b| b.directory_id);
-        let position = History::capture(self.browser.current(), self.selected, &self.scroll);
+        let position = History::capture(self.browser.current(), self.selected, &self.scroll)
+            .map(|position| position.filtered(self.has_filter()));
+        let row = self.row_of(self.selected);
         let top = self.top_row(cx);
         let Some(result) = self.browser.poll() else {
             if self.browser.poll_details() {
@@ -228,7 +280,7 @@ impl Explorer {
         };
         self.browser.poll_details();
         if std::mem::take(&mut self.quiet) && !self.loading {
-            return self.settle(position, top, result, cx);
+            return self.settle(position, row, top, result, cx);
         }
         self.loading = false;
         self.slow = false;
@@ -236,8 +288,12 @@ impl Explorer {
         // The menu was opened for a row that may have moved.
         self.item_menu = None;
         let reveal = self.reveal.take();
+        let going = self.going.take();
         match result {
             Err(error) => {
+                if let Some(folder) = going.filter(|_| error.kind() == io::ErrorKind::NotFound) {
+                    state::forget(&folder, cx);
+                }
                 self.history.cancel_pending();
                 self.error = Some(recovery::describe("Could not read folder", &error));
             }
@@ -250,20 +306,36 @@ impl Explorer {
                 if let Some(left) = left.filter(|left| *left != folder) {
                     let left = left.to_owned();
                     self.work.update(cx, |work, cx| work.clear_marks(&left, cx));
+                    let name = position.as_ref().and_then(|p| p.selected()?.to_str());
+                    state::set_selected(&left, name, cx);
                 }
                 let current = self.browser.current().unwrap();
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
                 self.git = None;
                 self.search = None;
-                let row = history::landing_row(position.as_ref(), reveal.as_deref(), current);
-                if let Some(index) = self.history.success(position, current, &self.scroll) {
-                    self.selected = index;
-                } else {
-                    self.selected = row;
-                    if !current.entries().is_empty() {
-                        self.scroll
-                            .scroll_to_item(self.selected, ScrollStrategy::Center);
+                let same = position.as_ref().is_some_and(|p| p.folder() == folder);
+                let landing = history::landing_row(position.as_ref(), reveal.as_deref(), current);
+                let from_inside = position
+                    .as_ref()
+                    .is_some_and(|p| p.selection_on(&folder).is_some());
+                let restored = self.history.success(position, current, &self.scroll);
+                self.selected = restored.unwrap_or(landing);
+                if !same {
+                    state::visit(&folder, cx);
+                    // Return to the item that was selected here last time.
+                    if restored.is_none() && reveal.is_none() && !from_inside {
+                        let known = state::selected(&folder, cx).map(OsStr::new);
+                        let mut entries = self.browser.current().unwrap().entries().iter();
+                        let at = known.and_then(|known| entries.position(|e| e.name == known));
+                        self.selected = at.unwrap_or(landing);
                     }
+                }
+                self.listing_changed(same, cx);
+                if same {
+                    self.keep_row(row);
+                }
+                if restored.is_none() {
+                    self.scroll_to_selected(ScrollStrategy::Center);
                 }
                 self.error = None;
                 if refresh_git {
@@ -282,8 +354,15 @@ impl Explorer {
     fn top_row(&self, cx: &App) -> Option<(usize, u64)> {
         let offset = self.scroll.0.borrow().base_handle.offset().y;
         let row = (-offset / px(look(cx).row())).floor().max(0.) as usize;
-        let entry = self.browser.current()?.entries().get(row)?;
-        Some((row, entry.inode))
+        let entry = self.entry_in(row);
+        Some((row, self.browser.current()?.entries().get(entry)?.inode))
+    }
+
+    /// If the filter hides what should be selected now, stay at the same row.
+    fn keep_row(&mut self, row: Option<usize>) {
+        if let (None, Some(last)) = (self.row_of(self.selected), self.row_count().checked_sub(1)) {
+            self.selected = self.entry_in(row.unwrap_or(0).min(last));
+        }
     }
 
     /// Read this folder again because a change ended. Nobody asked for it, so
@@ -291,6 +370,9 @@ impl Explorer {
     fn refresh_quietly(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             self.again = true;
+        } else if self.browser.current().is_none() {
+            // It could not be opened before. Its volume may be back.
+            self.act(Action::Refresh, cx);
         } else if self.browser.request("r").is_ok() {
             self.quiet = true;
             cx.notify();
@@ -302,22 +384,26 @@ impl Explorer {
     fn settle(
         &mut self,
         position: Option<history::Position>,
+        row: Option<usize>,
         top: Option<(usize, u64)>,
         result: io::Result<()>,
         cx: &mut Context<Self>,
     ) {
         // A folder that cannot be read is stale now, and the bar says so.
         if let (Ok(()), Some(current)) = (result, self.browser.current()) {
-            let entries = current.entries();
-            let row = history::landing_row(position.as_ref(), None, current);
-            let same = position.is_some_and(|p| p.is_on(entries.get(row)));
-            self.selected = row;
-            if !same {
-                self.item_menu = None;
+            let landing = history::landing_row(position.as_ref(), None, current);
+            self.selected = landing;
+            let menu = self.item_menu.take();
+            self.listing_changed(true, cx);
+            self.keep_row(row);
+            if position.is_some_and(|p| p.is_on(self.selected_entry())) {
+                self.item_menu = menu;
             }
             // Items above the first visible row may have come or gone.
             if let Some((old, inode)) = top {
-                if let Some(new) = entries.iter().position(|e| e.inode == inode) {
+                let entries = self.browser.current().map_or(&[][..], Browser::entries);
+                let new = entries.iter().position(|e| e.inode == inode);
+                if let Some(new) = new.and_then(|entry| self.row_of(entry)) {
                     let list = self.scroll.0.borrow().base_handle.clone();
                     let moved = px(look(cx).row()) * (new as f32 - old as f32);
                     let offset = list.offset();
@@ -355,9 +441,13 @@ impl Explorer {
             let mut names = entries.map(|e| Some(e.name.as_os_str()));
             names.position(|name| name == item.file_name())
         });
-        if let Some(row) = found {
-            self.selected = row;
-            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        if let Some(entry) = found {
+            self.selected = entry;
+            self.clear_letters(cx);
+            if self.row_of(entry).is_none() {
+                self.close_filter(cx);
+            }
+            self.scroll_to_selected(ScrollStrategy::Center);
             cx.notify();
         } else {
             self.act(Action::Refresh, cx);
@@ -365,27 +455,42 @@ impl Explorer {
         }
     }
 
-    /// Open the folder of an item and select it there.
-    fn visit(&mut self, item: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = item.parent().map(Path::to_owned) else {
-            return;
+    /// Open a folder, or the folder of an item, in this tab. `named` is for places
+    /// that people asked for, and not for a result that Ferrum shows them.
+    fn visit(
+        &mut self,
+        visit: go::Visit,
+        named: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (folder, item) = match visit {
+            go::Visit::Open(folder) => (folder, None),
+            go::Visit::Show(item) => match item.parent().map(Path::to_owned) {
+                Some(folder) => (folder, Some(item)),
+                None => return,
+            },
         };
         self.uncover(window, cx);
         self.history.cancel_pending();
-        let hidden = self.browser.current().is_some_and(Browser::hidden);
         let opened = if self.browser.current().is_some() {
-            self.browser.revisit(folder, hidden)
+            self.browser.go(folder.clone())
         } else {
             open(folder.clone(), self.wake.clone()).map(|browser| {
                 self.browser = browser;
-                self.initial = folder;
+                self.initial = folder.clone();
             })
         };
         match opened {
             Ok(()) => {
-                self.reveal = Some(item.to_owned());
+                if named {
+                    state::used(&folder, cx);
+                    self.going = Some(folder);
+                }
+                self.reveal = item;
                 self.error = None;
                 self.notice = None;
+                self.quiet = false;
                 self.start_loading(cx);
             }
             Err(error) => self.error = Some(recovery::describe("Could not open folder", &error)),
@@ -404,10 +509,7 @@ impl Explorer {
     }
 
     fn package_selected(&self) -> bool {
-        self.browser
-            .current()
-            .and_then(|b| b.entries().get(self.selected))
-            .is_some_and(|e| e.package)
+        self.selected_entry().is_some_and(|e| e.package)
     }
 
     fn mutations_disabled(&self) -> bool {
@@ -415,7 +517,7 @@ impl Explorer {
     }
 
     fn navigate(&mut self, action: Action) -> io::Result<()> {
-        let Some(current) = self.browser.current() else {
+        if self.browser.current().is_none() {
             if self.loading {
                 return Ok(());
             }
@@ -441,7 +543,7 @@ impl Explorer {
             self.browser = open(path.clone(), self.wake.clone())?;
             self.initial = path;
             return Ok(());
-        };
+        }
         match action {
             Action::Recover => {
                 self.browser.recover_parent();
@@ -461,11 +563,7 @@ impl Explorer {
                         "Select a package first."
                     }));
                 }
-                if !current
-                    .entries()
-                    .get(self.selected)
-                    .is_some_and(|e| e.kind.is_dir())
-                {
+                if !self.selected_entry().is_some_and(|e| e.kind.is_dir()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "Select a folder to open it",
@@ -494,7 +592,8 @@ impl Explorer {
     /// Sort this folder, now and whenever it is opened again.
     fn sort(&mut self, column: Column, cx: &mut Context<Self>) {
         if let Some(folder) = self.browser.current() {
-            order::set(folder.path(), folder.order().choose(column));
+            let (path, order) = (folder.path().to_owned(), folder.order().choose(column));
+            state::set_order(&path, order, cx);
             self.act(Action::Refresh, cx);
         }
     }
@@ -519,21 +618,25 @@ impl Explorer {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.key(event, window, cx);
-        if menu::owns(&event.keystroke) {
+        let used = self.key(event, window, cx);
+        if used {
+            window.prevent_default();
+        }
+        if used || menu::owns(&event.keystroke) {
             cx.stop_propagation();
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Handle a key for the list. False leaves it to the input system, which
+    /// writes into the filter, or to the menu bar.
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.item_menu.is_some() {
             self.item_menu_key(event, window, cx);
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if self.busy {
-            return;
+            // Nothing may reach the filter while a question is open.
+            return !event.keystroke.modifiers.platform;
         }
         let key = &event.keystroke;
         let held = menu::held(event);
@@ -543,61 +646,87 @@ impl Explorer {
             && (key.modifiers.control || key.modifiers.alt)
             && (covered || command.is_none())
         {
-            return; // Leave system shortcuts such as ⌃⌘F to the menu bar.
+            return false; // Leave system shortcuts such as ⌃⌘F to the menu bar.
         }
-        if self.preview.is_some() {
+        if covered {
             if !held && matches!(key.key.as_str(), "escape" | "space" | "enter") {
                 self.close_preview(window, cx);
             }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+            return true;
+        }
+        if self.composing(cx) {
+            return false;
+        }
+        let plain = !key.modifiers.modified();
+        if plain && key.key == "space" {
+            if let Some(used) = self.type_space(cx) {
+                return used;
+            }
         }
         if let Some(command) = command {
             // A held key must not enter a folder and then open what is inside.
             if !held || command.id.repeats() {
+                self.clear_letters(cx);
                 self.run(command.id, window, cx);
             }
-            window.prevent_default();
-            return;
+            return true;
         }
         if key.modifiers.platform {
-            return;
+            match key.key.as_str() {
+                "a" | "v" if self.has_filter() => {
+                    self.filter_key(key, cx);
+                }
+                "c" | "x" if !key.modifiers.shift => {
+                    self.notice = Some("Files are copied with ⌘D and moved with ⇧⌘M.".into());
+                    cx.notify();
+                }
+                _ => return false,
+            }
+            return true;
         }
         match key.key.as_str() {
             "enter" if key.modifiers.control => self.item_menu_from_keyboard(cx),
             "enter" | "right" if held => {}
             "enter" if self.can_preview() => self.run(Id::Preview, window, cx),
-            "enter" | "right" => self.act(Action::Enter, cx),
-            "backspace" | "left" => self.run(Id::Up, window, cx),
-            "up" | "down" => {
-                let Some(last) = self
-                    .browser
-                    .current()
-                    .and_then(|b| b.entries().len().checked_sub(1))
-                else {
-                    return;
-                };
-                let down = key.key == "down";
-                self.selected = if down {
-                    (self.selected + 1).min(last)
-                } else {
-                    self.selected.saturating_sub(1)
-                };
-                self.scroll.scroll_to_item(
-                    self.selected,
-                    if down {
-                        ScrollStrategy::Bottom
-                    } else {
-                        ScrollStrategy::Top
-                    },
-                );
-                self.error = None;
-                self.moved(cx);
-                cx.notify();
+            "enter" | "right" => {
+                self.clear_letters(cx);
+                self.act(Action::Enter, cx);
             }
-            _ => {}
+            "backspace" => {
+                // Holding it must not clear a word and then leave the folder.
+                if !self.erase(key, cx) && !held {
+                    self.run(Id::Up, window, cx);
+                }
+            }
+            "left" => self.run(Id::Up, window, cx),
+            "up" => self.move_by(-1, cx),
+            "down" => self.move_by(1, cx),
+            "pageup" => self.move_by(-self.page(cx), cx),
+            "pagedown" => self.move_by(self.page(cx), cx),
+            "home" => self.move_by(isize::MIN, cx),
+            "end" => self.move_by(isize::MAX, cx),
+            "escape" => self.dismiss(cx),
+            "delete" => {
+                self.filter_key(key, cx);
+            }
+            _ => {
+                let typed = !key.modifiers.control && !key.modifiers.function;
+                let text = key.key_char.as_ref().filter(|_| typed);
+                return text.is_some_and(|text| self.type_letter(text, cx));
+            }
         }
+        true
+    }
+
+    /// Escape takes back one thing at a time: letters, the filter, a message.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.clear_letters(cx) || self.close_filter(cx) {
+            return;
+        }
+        if self.error.take().is_some() | self.notice.take().is_some() {
+            return cx.notify();
+        }
+        self.work.update(cx, |work, cx| work.dismiss(cx));
     }
 
     /// Run a command when a button is clicked.
@@ -624,7 +753,7 @@ impl Explorer {
         let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
         let name = toolbar::fit(
             &display(&entry.name),
-            self.list_width(window) - taken - look.wide(beside.columns.width()),
+            self.width - taken - look.wide(beside.columns.width()),
             look.names(),
             FontWeight::NORMAL,
             window,
@@ -644,6 +773,7 @@ impl Explorer {
             .as_ref()
             .and_then(|git| git.label(&entry.name, &look));
         let inode = entry.inode;
+        let folder = commands::Kind::of(entry) == commands::Kind::Folder;
         let color2 = if active { look.sel_text2 } else { look.text2 };
         div()
             .id(("entry", index))
@@ -670,6 +800,7 @@ impl Explorer {
                     return;
                 }
                 if this.selected != index {
+                    this.clear_letters(cx);
                     this.moved(cx);
                 }
                 this.selected = index;
@@ -678,7 +809,8 @@ impl Explorer {
                 let again = cx.try_global().is_some_and(|last: &Clicked| last.0 == row);
                 cx.set_global(Clicked(row));
                 if event.click_count() == 2 && again {
-                    this.run(Id::Open, window, cx);
+                    let beside = event.modifiers().alt && folder;
+                    this.run(if beside { Id::OpenBeside } else { Id::Open }, window, cx);
                 }
                 cx.notify();
             }))
@@ -711,17 +843,18 @@ impl Explorer {
             .children(beside.cells(entry, git, color2, active, look))
     }
 
-    /// The width of this pane's list.
-    fn list_width(&self, window: &Window) -> Pixels {
-        window.viewport_size().width / if self.split { 2. } else { 1. }
-    }
-
     /// Search, a preview or ⌘K covers the list, or a part of it.
     fn covered(&self) -> Option<Id> {
         if self.palette.is_some() {
             Some(Id::Commands)
         } else if self.preview.is_some() {
             Some(Id::Preview)
+        } else if let Some(confirm) = &self.confirm {
+            Some(confirm.transfer.command())
+        } else if let Some(transfer) = self.choosing() {
+            Some(transfer.command())
+        } else if self.go.is_some() {
+            Some(Id::GoTo)
         } else {
             self.search.as_ref().map(|_| Id::Search)
         }
@@ -743,18 +876,28 @@ impl Explorer {
     }
 
     /// Everything the bar may say about this tab.
-    fn facts(&self, window: &Window, cx: &App) -> bar::Facts {
+    fn facts(&self, cx: &App) -> bar::Facts {
         let folder = self.browser.current();
         let mut flags = Vec::new();
         if folder.is_some_and(Browser::hidden) {
             flags.push("Hidden files shown".to_owned());
         }
         flags.extend(self.git.as_ref().map(git_status::Snapshot::summary));
-        let narrow = self.list_width(window) < look(cx).wide(440.);
+        let narrow = self.width < look(cx).wide(440.);
         bar::Facts {
             closing: false,
             error: self.error.clone(),
             failure: self.work.read(cx).failure().cloned(),
+            sidebar: self.aside.then(|| {
+                let back = self.selected_entry().map(|entry| display(&entry.name));
+                let back = back.unwrap_or_else(|| "the list".into());
+                let beside = if self.split {
+                    "Open in the other pane"
+                } else {
+                    "Open in a second pane"
+                };
+                format!("↩ Open  ·  ⌥↩ {beside}  ·  Esc Back to {back}")
+            }),
             cover: match (&self.preview, &self.search) {
                 (Some(preview), _) => Some(preview.info()),
                 (_, Some(search)) => search.status(),
@@ -765,10 +908,11 @@ impl Explorer {
             stale: self.browser.stale(),
             notice: self.notice.clone(),
             count: folder.map_or(0, |b| b.entries().len()),
+            shown: self.filter_text(cx).map(|_| self.row_count()),
             flags,
-            item: folder
-                .filter(|_| narrow)
-                .and_then(|b| b.entries().get(self.selected))
+            item: self
+                .selected_entry()
+                .filter(|_| narrow && !self.has_filter())
                 .map(|e| {
                     let size = e.size.map(columns::bytes);
                     let date = e.modified.map(|time| Clock::now().say(time, false));
@@ -786,8 +930,7 @@ impl Explorer {
         list.set_offset(gpui::point(offset.x, offset.y * ratio));
         self.item_menu = None;
         // The next file action must not aim at a row that is out of view.
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Center);
+        self.scroll_to_selected(ScrollStrategy::Center);
         cx.notify();
     }
 }
@@ -797,7 +940,10 @@ impl Render for Explorer {
         if let Some(preview) = &self.preview {
             return preview.render(self, window, cx).into_any_element();
         }
-        let count = self.browser.current().map_or(0, |b| b.entries().len());
+        let count = self.row_count();
+        let filter = self.filter_text(cx);
+        let titled = count > 0 || self.has_filter();
+        let narrow = self.narrow_title(cx);
         #[cfg(feature = "benchmark")]
         if count > 0 && benchmark::frame(window, &self.scroll, count) {
             self.act(Action::Refresh, cx);
@@ -806,7 +952,7 @@ impl Render for Explorer {
         let state = self.state(cx);
         let browser = self.browser.current();
         let hidden = browser.is_some_and(Browser::hidden);
-        let room = self.list_width(window) / look.wide(1.);
+        let room = self.width / look.wide(1.);
         let sorted = browser.map_or(Column::Name, |b| b.order().column);
         let columns = Columns::fit(room, self.git.is_some(), sorted);
         let marks = browser.map(|b| self.work.read(cx).marks(b.path()));
@@ -830,14 +976,22 @@ impl Render for Explorer {
                 let scopes = [Scope::Item, Scope::Folder];
                 commands::handle(d, &scopes, &state, cx, Self::run)
             })
+            .map(|d| self.filter_edits(d))
             .when_some(self.item_menu.as_ref(), |d, menu| {
                 d.child(self.item_menu_view(menu, &state, cx))
             })
             .bg(rgb(look.list))
             .text_color(rgb(look.text))
             .text_size(look.names())
+            .when(titled, |d| {
+                d.child(self.headers(columns, narrow, &state, cx))
+            })
             .when(count == 0 && !self.loading, |d| {
-                d.child(if browser.is_none() {
+                d.child(if let Some(text) = filter {
+                    let title = format!("No name contains “{text}”");
+                    let note = "Press Esc to clear the filter.";
+                    self.folder_menu(toolbar::empty(title, note, look), cx)
+                } else if browser.is_none() {
                     toolbar::empty("Folder unavailable", "", look).child(
                         div()
                             .flex()
@@ -859,7 +1013,7 @@ impl Render for Explorer {
                 })
             })
             .when(count > 0, |d| {
-                d.child(self.headers(columns, &state, cx)).child(
+                d.child(
                     self.folder_menu(palette::rows(), cx).child(
                         uniform_list(
                             "files",
@@ -872,7 +1026,11 @@ impl Render for Explorer {
                                 let focused = this.focus.is_focused(window) && !this.has_overlay();
                                 let entries = this.browser.current().unwrap().entries();
                                 range
-                                    .map(|i| this.row(i, &entries[i], focused, &beside, window, cx))
+                                    .filter_map(|row| {
+                                        let entry = this.entry_in(row);
+                                        let item = entries.get(entry)?;
+                                        Some(this.row(entry, item, focused, &beside, window, cx))
+                                    })
                                     .collect::<Vec<_>>()
                             }),
                         )
@@ -885,37 +1043,49 @@ impl Render for Explorer {
     }
 }
 
-/// Finder starts apps in `/`. Prefer the home folder unless a path was given.
-fn start_folder(
-    argument: Option<PathBuf>,
-    current: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> PathBuf {
-    argument.unwrap_or_else(|| match current {
-        Some(folder) if folder != Path::new("/") => folder,
-        _ => home.unwrap_or_else(|| PathBuf::from("/")),
-    })
+/// The folder that somebody chose on the command line, or None to go on where
+/// they left off. Finder starts apps in `/`.
+fn start_folder(argument: Option<PathBuf>, current: Option<PathBuf>) -> Option<PathBuf> {
+    argument.or(current.filter(|folder| folder != Path::new("/")))
 }
 
 fn main() {
     #[cfg(feature = "benchmark")]
     benchmark::start();
-    let initial = start_folder(
-        std::env::args_os().nth(1).map(PathBuf::from),
+    let chosen = start_folder(
+        std::env::args_os()
+            .nth(1)
+            .map(|path| std::path::absolute(&path).unwrap_or(path.into())),
         std::env::current_dir().ok(),
-        std::env::home_dir(),
     );
-    // New downloads are what people look for there. The path is not opened, so
-    // macOS does not ask for access yet.
-    if let Some(home) = std::env::home_dir().and_then(|home| home.canonicalize().ok()) {
-        order::set(&home.join("Downloads"), Order::new(Column::Modified));
-    }
+    let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
     Application::new()
         .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
             cx.on_window_closed(|cx| cx.quit()).detach();
             menu::install(cx);
-            let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
+            let file = home.as_deref().map(state::file);
+            // A benchmark opens folders that are gone a moment later.
+            let file = file.filter(|_| !cfg!(feature = "benchmark"));
+            let problem = state::start(file, home.as_deref(), cx);
+            volumes::watch(cx);
+            theme::set_step(state::get(cx).text, cx);
+            let (width, height) = state::get(cx).window.unwrap_or((860., 570.));
+            let screen = cx.primary_display().map(|display| display.bounds().size);
+            let fit = |saved: f32, least: f32, most: Option<Pixels>| {
+                let most = most.map_or(f32::MAX, f32::from);
+                px(saved.min(most).max(least))
+            };
+            let window = size(
+                fit(width, 480., screen.map(|screen| screen.width)),
+                fit(height, 320., screen.map(|screen| screen.height)),
+            );
+            let layout = match chosen {
+                Some(folder) => state::Layout::one(folder),
+                None => state::get(cx).layout.clone(),
+            };
+            let layout = layout.or_home(home.as_deref());
+            let bounds = Bounds::centered(None, window, cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -924,7 +1094,7 @@ fn main() {
                 },
                 move |window, cx| {
                     theme::set_appearance(window.appearance(), cx);
-                    cx.new(|cx| workspace::Workspace::new(initial, window, cx))
+                    cx.new(|cx| workspace::Workspace::new(layout, problem, window, cx))
                 },
             )
             .expect("Cannot open Ferrum window");
@@ -938,15 +1108,13 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
-    fn starts_at_home_only_when_launched_without_a_folder() {
+    fn goes_on_where_people_left_off_unless_a_folder_was_chosen() {
         let path = |p: &str| Some(PathBuf::from(p));
-        let start = |argument, current| start_folder(argument, current, path("/Users/me"));
-        assert_eq!(start(None, path("/")), Path::new("/Users/me"));
-        assert_eq!(start(None, None), Path::new("/Users/me"));
-        assert_eq!(start(None, path("/tmp")), Path::new("/tmp"));
-        assert_eq!(start(path("/"), path("/")), Path::new("/"));
-        assert_eq!(start(path("."), path("/")), Path::new("."));
-        assert_eq!(start_folder(None, path("/"), None), Path::new("/"));
+        assert_eq!(start_folder(None, path("/")), None);
+        assert_eq!(start_folder(None, None), None);
+        assert_eq!(start_folder(None, path("/tmp")), path("/tmp"));
+        assert_eq!(start_folder(path("/"), path("/")), path("/"));
+        assert_eq!(start_folder(path("."), path("/")), path("."));
     }
     #[test]
     fn restores_native_child_on_ascent_and_preserves_selection_on_refresh() {

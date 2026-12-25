@@ -56,6 +56,7 @@ macro_rules! commands {
 
 commands! {
     Open        Item   "Open"                     ["cmd-o"]                "default app"
+    OpenBeside  Item   "Open in Other Pane"       ["alt-enter"]            "second beside split"
     CopyTo      Item   "Copy to…"                 ["cmd-d"]                "duplicate"
     MoveTo      Item   "Move to…"                 ["cmd-shift-m"]          ""
     Rename      Item   "Rename…"                  ["cmd-enter"]            "name"
@@ -64,11 +65,14 @@ commands! {
     Contents    Item   "Show Package Contents"    ["cmd-shift-o"]          "app bundle"
     CopyPath    Item   "Copy Path"                ["cmd-alt-c"]            "clipboard location"
     Trash       Item   "Move to Trash…"           ["cmd-backspace"]        "delete remove"
+    Filter      Folder "Filter This Folder"       ["cmd-alt-f"]            "hide names narrow"
     Search      Folder "Search This Folder"       ["cmd-f"]                "find subfolders"
     NewFile     Folder "New File…"                ["cmd-n"]                "create"
     NewFolder   Folder "New Folder…"              ["cmd-shift-n"]          "create directory"
+    Pin         Folder "Pin to Sidebar"           ["cmd-ctrl-t"]           "unpin favorite"
     Reload      Folder "Reload Folder"            ["cmd-r"]                "refresh"
     Terminal    Folder "Open Terminal Here"       []                       "shell"
+    GoTo        Folder "Go to Folder…"            ["cmd-l", "cmd-shift-g"] "jump path open"
     Back        Folder "Back"                     ["cmd-[", "cmd-left"]    "history previous"
     Forward     Folder "Forward"                  ["cmd-]", "cmd-right"]   "history next"
     Up          Folder "Enclosing Folder"         ["cmd-up"]               "parent go up"
@@ -85,7 +89,10 @@ commands! {
     Commands    Folder "Commands…"                ["cmd-k", "cmd-shift-p"] ""
     ShowResult  Window "Show Last Result"         ["cmd-j"]                "copied moved created arrived"
     Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
-    SwitchPane  Window "Switch Pane"              ["tab", "shift-tab"]     "other focus"
+    SwitchPane  Window "Switch Pane"              ["tab"]                  "other focus"
+    Sidebar     Window "Toggle Sidebar"           ["cmd-ctrl-s"]           "places show hide"
+    GoSidebar   Window "Go to Sidebar"            ["shift-tab"]            "places focus"
+    Forget      Window "Clear Remembered Folders…" []                      "history recent privacy"
     NewTab      Window "New Tab"                  ["cmd-t"]                ""
     CloseTab    Window "Close Tab"                ["cmd-w"]                ""
     NextTab     Window "Next Tab"                 ["ctrl-tab"]             ""
@@ -143,15 +150,28 @@ pub(super) struct State {
     /// The last item that was created, copied or moved, and its folder.
     result: Option<(String, String)>,
     working: bool,
+    /// Why nothing can be copied to the other pane.
+    beside_waits: Option<&'static str>,
+    /// The sidebar has the keys, so nobody is looking at the selected item.
+    aside: bool,
+    sidebar: bool,
+    /// The folder that can be pinned, and whether it is already.
+    pin: Option<(String, bool)>,
 }
 
 impl State {
+    /// Something can be copied to the other pane.
+    pub(super) fn beside_ready(&self) -> bool {
+        self.beside_waits.is_none()
+    }
+
     pub(super) fn item_name(&self) -> Option<&str> {
         self.item.as_ref().map(|(name, _)| name.as_str())
     }
 }
 
 const BUSY: &str = "Answer the open question first";
+const ASIDE: &str = "Press Esc to leave the sidebar";
 const LOADING: &str = "Folder is still loading";
 
 impl Id {
@@ -190,7 +210,7 @@ impl Id {
         use Id::*;
         // Tabs and panes stay usable while a file operation runs.
         match self {
-            NewTab | Split => return None,
+            NewTab | Split | Sidebar | GoSidebar | Forget => return None,
             SwitchPane => return (!state.split).then_some("Open two panes first"),
             ShowResult if state.result.is_some() => return None,
             ShowResult if state.working => return Some("It is not finished yet"),
@@ -203,7 +223,7 @@ impl Id {
             _ if state.busy => return Some(BUSY),
             CloseTab => return None,
             // These work without a listing, to get away from a missing folder.
-            Reload | Recover => return None,
+            Reload | Recover | GoTo => return None,
             Up => return state.parent.is_none().then_some("Already at the top"),
             _ if state.folder.is_none() => {
                 return Some(if state.loading {
@@ -219,6 +239,12 @@ impl Id {
             _ if state.loading => return Some(LOADING),
             _ => {}
         }
+        if state.aside && (self.edits() || self == Pin || self.command().scope == Scope::Item) {
+            return Some(ASIDE);
+        }
+        if self == Pin {
+            return state.pin.is_none().then_some("This path cannot be saved");
+        }
         let sorts = self.column().is_some();
         if (self.edits() || sorts) && state.stale {
             return Some("Reload the folder first");
@@ -230,6 +256,8 @@ impl Id {
             return Some("Select an item");
         };
         match (self, kind) {
+            (CopyTo | MoveTo, _) if state.beside_waits.is_some() => state.beside_waits,
+            (OpenBeside, kind) if kind != Kind::Folder => Some("Select a folder"),
             (CopyTo, _) if state.copy_waits.is_some() => state.copy_waits,
             (MoveTo | Rename | Trash, _) if state.change_waits.is_some() => state.change_waits,
             (Open, Kind::Link) => Some("Links are not opened"),
@@ -256,6 +284,7 @@ impl Id {
                 format!("Open {item} in its default app")
             }
             Open => format!("Open {item}"),
+            OpenBeside => format!("Open {item} in the other pane. The focus stays here"),
             CopyTo => format!("Choose a folder for a copy of {item}"),
             MoveTo => format!("Choose a folder to move {item} to"),
             Rename => format!("Ask for a new name for {item}"),
@@ -264,11 +293,18 @@ impl Id {
             Contents => format!("Show what is inside {item}"),
             CopyPath => format!("Put the path of {item} on the clipboard"),
             Trash => format!("Ask before moving {item} to the Trash"),
+            Filter => format!("Hide names in {folder} that do not match"),
             Search => format!("Search {folder} and its subfolders"),
             NewFile => format!("Ask for a name, then create a file in {folder}"),
             NewFolder => format!("Ask for a name, then create a folder in {folder}"),
+            Pin => match &state.pin {
+                Some((name, true)) => format!("Remove {name} from the sidebar"),
+                Some((name, false)) => format!("Add {name} to the sidebar"),
+                None => "Add this folder to the sidebar".into(),
+            },
             Reload => format!("Read {folder} again"),
             Terminal => format!("Open Terminal in {folder}"),
+            GoTo => "Ask for a folder name or a path".into(),
             Back => format!("Go back to {}", or(&state.back, "the last folder")),
             Forward => format!("Go forward to {}", or(&state.forward, "the next folder")),
             Up => format!("Go up to {}", or(&state.parent, "the enclosing folder")),
@@ -302,6 +338,10 @@ impl Id {
             Split if state.split => "Show one pane".into(),
             Split => "Show a second pane beside this one".into(),
             SwitchPane => "Move the focus to the other pane".into(),
+            Sidebar if state.sidebar => "Hide the sidebar".into(),
+            Sidebar => "Show the sidebar".into(),
+            GoSidebar => "Move the focus to the sidebar".into(),
+            Forget => "Ask before clearing remembered folders".into(),
             NewTab => format!("Open {folder} in a new tab"),
             CloseTab => "Close this tab".into(),
             NextTab => "Show the next tab".into(),
@@ -382,8 +422,7 @@ impl Explorer {
         let folder = self.browser.current();
         let visit = |direction| self.history.folder(direction).map(folder_name);
         let work = self.work.read(cx);
-        let selected =
-            folder.and_then(|b| Some(b.path().join(&b.entries().get(self.selected)?.name)));
+        let selected = folder.and_then(|b| Some(b.path().join(&self.selected_entry()?.name)));
         let waits = |changes| work.wait_for(selected.as_deref()?, changes);
         State {
             copy_waits: waits(false),
@@ -394,8 +433,8 @@ impl Explorer {
             working: !work.idle(),
             folder: folder.map(|b| folder_name(b.path())),
             order: folder.map(Browser::order),
-            item: folder
-                .and_then(|b| b.entries().get(self.selected))
+            item: self
+                .selected_entry()
                 .map(|e| (display(&e.name), Kind::of(e))),
             parent: self.path().parent().map(folder_name),
             back: visit(Direction::Back),
@@ -409,6 +448,13 @@ impl Explorer {
             split: self.split,
             tabs: self.tabs,
             size: theme::look(cx).step,
+            beside_waits: self.beside_waits,
+            aside: self.aside,
+            sidebar: state::get(cx).sidebar,
+            pin: self.pin_target().map(|path| {
+                let pinned = state::get(cx).pinned().contains(&path);
+                (folder_name(&path), pinned)
+            }),
         }
     }
 
@@ -443,6 +489,7 @@ impl Explorer {
         }
         match id {
             Id::Open => self.open_selected(cx),
+            Id::OpenBeside => self.open_beside(cx),
             Id::CopyTo => self.edit(Edit::Copy, cx),
             Id::MoveTo => self.edit(Edit::Move, cx),
             Id::Rename => self.edit(Edit::Rename, cx),
@@ -451,7 +498,10 @@ impl Explorer {
             Id::Contents => self.act(Action::Contents, cx),
             Id::CopyPath => self.copy_path(cx),
             Id::Trash => self.edit(Edit::Trash, cx),
+            Id::Filter => self.open_filter(cx),
             Id::Search => self.start_search(cx),
+            Id::GoTo => self.open_go(cx),
+            Id::Pin => self.toggle_pin(cx),
             Id::NewFile => self.edit(Edit::File, cx),
             Id::NewFolder => self.edit(Edit::Folder, cx),
             Id::Reload => self.act(Action::Refresh, cx),
@@ -469,6 +519,9 @@ impl Explorer {
             Id::Commands => self.toggle_palette(cx),
             Id::Split
             | Id::SwitchPane
+            | Id::Sidebar
+            | Id::GoSidebar
+            | Id::Forget
             | Id::NewTab
             | Id::CloseTab
             | Id::NextTab
@@ -481,16 +534,44 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Copy the real path. The name on screen may have unusual characters escaped.
-    fn copy_path(&mut self, cx: &mut Context<Self>) {
-        let Some((folder, entry)) = self
-            .browser
-            .current()
-            .and_then(|b| Some((b.path(), b.entries().get(self.selected)?)))
-        else {
+    /// Open the selected folder in the other pane. It only navigates.
+    fn open_beside(&mut self, cx: &mut Context<Self>) {
+        let folder = self.selected_entry().filter(|entry| entry.kind.is_dir());
+        if let Some(folder) = folder.map(|entry| self.path().join(&entry.name)) {
+            cx.emit(Ask::Beside(go::Visit::Open(folder)));
+        }
+    }
+
+    /// The selected folder, or else the one on screen.
+    fn pin_target(&self) -> Option<PathBuf> {
+        let folder = self.browser.current()?.path();
+        let inside = self.selected_entry();
+        let inside = inside.filter(|entry| entry.kind.is_dir() && !entry.package);
+        let path = inside.map_or(folder.to_owned(), |entry| folder.join(&entry.name));
+        path.to_str().is_some().then_some(path)
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.pin_target() else {
             return;
         };
-        match folder.join(&entry.name).into_os_string().into_string() {
+        let mut pinned = false;
+        state::change(cx, |saved| pinned = saved.toggle_pin(&path));
+        let name = folder_name(&path);
+        let count = state::get(cx).pinned().len();
+        self.notice = Some(match pinned {
+            true if count < 10 => format!("Pinned {name} as ⌘{count}"),
+            true => format!("Pinned {name}"),
+            false => format!("Unpinned {name}"),
+        });
+    }
+
+    /// Copy the real path. The name on screen may have unusual characters escaped.
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        match self.path().join(&entry.name).into_os_string().into_string() {
             Ok(path) => {
                 self.notice = Some(format!("Copied the path of {}", display(&entry.name)));
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
@@ -532,6 +613,7 @@ pub(super) fn samples() -> Vec<State> {
     let ready = State {
         folder: Some("Work".into()),
         parent: Some("Home".into()),
+        pin: Some(("Work".into(), true)),
         ..State::default()
     };
     let kinds = [Kind::File, Kind::Folder, Kind::Package, Kind::Link];
@@ -561,6 +643,10 @@ pub(super) fn samples() -> Vec<State> {
             ..file.clone()
         },
         State {
+            aside: true,
+            ..file.clone()
+        },
+        State {
             change_waits: Some("Wait for the copy to finish"),
             size: theme::LARGEST,
             ..file
@@ -583,6 +669,7 @@ mod tests {
             split: true,
             tabs: 2,
             result: Some(("copy".into(), "There".into())),
+            pin: Some(("Work".into(), false)),
             ..State::default()
         }
     }
@@ -709,6 +796,9 @@ mod tests {
                 ShowResult,
                 Split,
                 SwitchPane,
+                Sidebar,
+                GoSidebar,
+                Forget,
                 NewTab,
                 NextTab,
                 PreviousTab
@@ -740,6 +830,39 @@ mod tests {
             (Trash, "Move to Trash is not available. Select an item."),
         ] {
             assert_eq!(id.refusal("Select an item"), words);
+        }
+    }
+
+    #[test]
+    fn the_other_pane_must_be_ready_before_a_copy() {
+        let why = "Other pane is still loading";
+        let waits = State {
+            beside_waits: Some(why),
+            ..ready(Kind::File)
+        };
+        for command in ALL {
+            let copies = matches!(command.id, Id::CopyTo | Id::MoveTo);
+            let blocked = command.id.blocked(&waits) == Some(why);
+            assert_eq!(blocked, copies, "{}", command.title);
+        }
+        assert!(Id::CopyTo.refusal(why).contains(why));
+    }
+
+    #[test]
+    fn the_sidebar_keeps_commands_away_from_the_selected_item() {
+        let aside = State {
+            aside: true,
+            ..ready(Kind::File)
+        };
+        for command in ALL {
+            let on_item = command.scope == Scope::Item || command.id.edits();
+            let blocked = command.id.blocked(&aside) == Some(ASIDE);
+            assert_eq!(
+                blocked,
+                on_item || command.id == Id::Pin,
+                "{}",
+                command.title
+            );
         }
     }
 

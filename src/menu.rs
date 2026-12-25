@@ -22,18 +22,33 @@ type Groups = &'static [&'static [Id]];
 const FILE: Groups = &[
     &[Id::NewTab],
     &[Id::NewFile, Id::NewFolder],
-    &[Id::Open, Id::Contents, Id::Preview, Id::QuickLook],
-    &[Id::Rename, Id::CopyTo, Id::MoveTo, Id::CopyPath, Id::Trash],
+    &[
+        Id::Open,
+        Id::OpenBeside,
+        Id::Contents,
+        Id::Preview,
+        Id::QuickLook,
+    ],
+    &[
+        Id::Rename,
+        Id::CopyTo,
+        Id::MoveTo,
+        Id::CopyPath,
+        Id::Pin,
+        Id::Trash,
+    ],
     &[Id::CloseTab],
 ];
 const VIEW: Groups = &[
-    &[Id::Split],
-    &[Id::Hidden, Id::Git, Id::Reload],
+    &[Id::Split, Id::Sidebar],
+    &[Id::Filter, Id::Hidden, Id::Git, Id::Reload],
     &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
     &[Id::Larger, Id::Smaller, Id::NormalSize],
     &[Id::Commands],
+    &[Id::Forget],
 ];
 const GO: Groups = &[
+    &[Id::GoTo, Id::GoSidebar],
     &[Id::Back, Id::Forward, Id::Up, Id::Recover],
     &[Id::Search, Id::ShowResult, Id::Terminal],
 ];

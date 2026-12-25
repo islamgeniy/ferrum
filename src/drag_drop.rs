@@ -1,16 +1,11 @@
-use super::{work::Request, *};
-use ferrum::operations::Operation;
-use gpui::{Div, ExternalPaths, PromptLevel, Stateful};
+use super::{
+    transfer::{Source, Transfer},
+    *,
+};
+use gpui::{Div, ExternalPaths, Stateful};
 use std::{fs, os::unix::fs::MetadataExt};
 
 type Id = (u64, u64);
-
-#[derive(Clone)]
-struct Source {
-    path: PathBuf,
-    parent: Id,
-    inode: u64,
-}
 
 #[derive(Clone)]
 struct Destination {
@@ -19,7 +14,8 @@ struct Destination {
 }
 
 impl Source {
-    fn external(paths: &[PathBuf]) -> io::Result<Self> {
+    /// An item that another app gave us.
+    pub(super) fn external(paths: &[PathBuf]) -> io::Result<Self> {
         let [path] = paths else {
             return Err(io::Error::other("Drop one item at a time."));
         };
@@ -39,21 +35,6 @@ impl Source {
             parent: (meta.dev(), meta.ino()),
             inode: item.ino(),
         })
-    }
-
-    fn copy(self, to: Destination, confirmed: bool) -> io::Result<Option<Request>> {
-        if !confirmed {
-            return Ok(None);
-        }
-        let name = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let target = to.path.join(name);
-        file_actions::free(&target)?;
-        Ok(Some(Request {
-            operation: Operation::Copy(self.path, target),
-            directory_id: self.parent,
-            inode: Some(self.inode),
-            destination_id: Some(to.id),
-        }))
     }
 }
 
@@ -174,48 +155,43 @@ impl Explorer {
         if self.mutations_disabled() {
             return;
         }
+        // The question needs an answer, so bring it to the front.
+        cx.emit(Ask::Focus);
+        cx.activate(true);
+        self.uncover(window, cx);
         self.busy = true;
         self.error = None;
         self.notice = None;
         cx.notify();
-        let handle = window.window_handle();
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |view, cx| {
-            let result: io::Result<Option<Request>> = async {
-                let source = match incoming {
-                    Incoming::Internal(source) => source,
-                    Incoming::External(paths) => {
-                        executor
-                            .spawn(async move { Source::external(&paths) })
-                            .await?
-                    }
-                };
-                if source.parent == to.id {
-                    return Err(io::Error::other("That item is already in this folder."));
-                }
-                let detail = format!(
-                    "From  {}\nTo  {}",
-                    display(source.path.as_os_str()),
-                    display(to.path.as_os_str())
-                );
-                let prompt = handle
-                    .update(cx, |_, w, cx| {
-                        w.prompt(
-                            PromptLevel::Info,
-                            "Copy this item?",
-                            Some(&detail),
-                            &["Cancel", "Copy"],
-                            cx,
-                        )
-                    })
-                    .map_err(|_| io::Error::other("Window closed"))?;
-                let confirmed = prompt.await.ok() == Some(1);
-                executor
-                    .spawn(async move { source.copy(to, confirmed) })
-                    .await
+        let folder = to.path.clone();
+        let worker = cx.background_executor().spawn(async move {
+            let source = match incoming {
+                Incoming::Internal(source) => source,
+                Incoming::External(paths) => Source::external(&paths)?,
+            };
+            // Another folder may have taken its place since it was read.
+            let meta = to.path.metadata()?;
+            if (meta.dev(), meta.ino()) != to.id {
+                return Err(io::Error::other("The folder changed. Reload it first."));
             }
-            .await;
-            let _ = view.update(cx, |this, cx| this.answered("Drop", result, cx));
+            Ok(source)
+        });
+        cx.spawn(async move |view, cx| {
+            let source = worker.await;
+            let _ = view.update(cx, |this, cx| {
+                this.busy = false;
+                match source {
+                    Ok(source) => {
+                        let transfer = Transfer {
+                            source,
+                            moves: false,
+                        };
+                        this.confirm(transfer, folder, String::new(), cx);
+                    }
+                    Err(error) => this.error = Some(recovery::describe("Drop", &error)),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -225,48 +201,34 @@ impl Explorer {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
     #[test]
-    fn dropped_items_require_confirmation_and_both_identities() -> io::Result<()> {
+    fn a_dropped_item_keeps_its_identity() -> io::Result<()> {
         let root = std::env::temp_dir()
             .canonicalize()?
             .join(format!("ferrum-drops-{}", std::process::id()));
         fs::create_dir(&root)?;
-        let folder = root.join("target");
-        fs::create_dir(&folder)?;
-        let meta = folder.metadata()?;
-        let to = Destination {
-            path: folder.clone(),
-            id: (meta.dev(), meta.ino()),
-        };
         let file = root.join("source");
         fs::write(&file, "original")?;
-        let source = Source::external(std::slice::from_ref(&file))?;
-        assert!(Source::external(&[file.clone(), folder.clone()]).is_err());
-        assert!(source.clone().copy(to.clone(), false)?.is_none());
-        assert!(!folder.join("source").exists());
-        fs::rename(&folder, root.join("saved"))?;
-        fs::create_dir(&folder)?;
-        let run = |source: Source| source.copy(to.clone(), true)?.unwrap().run();
-        assert!(run(source.clone()).is_err());
-        fs::remove_dir(&folder)?;
-        fs::rename(root.join("saved"), &folder)?;
-        fs::rename(&file, root.join("orig"))?;
-        fs::write(&file, "replacement")?;
-        assert!(run(source).is_err());
-        let source = Source::external(&[file])?;
-        run(source.clone())?;
-        let copy = folder.join("source");
-        assert_eq!(fs::read_to_string(&copy)?, "replacement");
-        fs::write(&copy, "keep")?;
+        symlink("source", root.join("shortcut"))?;
+        symlink(&root, root.join("around"))?;
+        let one = |path: PathBuf| Source::external(&[path]);
+        let source = one(file.clone())?;
+        assert_eq!(source.inode, file.metadata()?.ino());
+        // The way there may have links. The item itself is never followed.
+        assert_eq!(one(root.join("around/source"))?, source);
+        let link = one(root.join("shortcut"))?;
         assert_eq!(
-            run(source).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
+            link.inode,
+            fs::symlink_metadata(root.join("shortcut"))?.ino()
         );
-        assert_eq!(fs::read_to_string(copy)?, "keep");
-        let link = root.join("shortcut");
-        symlink("source", &link)?;
-        run(Source::external(&[link])?)?;
-        assert_eq!(fs::read_link(folder.join("shortcut"))?, Path::new("source"));
+        assert!(Source::external(&[file.clone(), root.clone()]).is_err());
+        assert!(Source::external(&[]).is_err());
+        assert!(one("relative".into()).is_err() && one("/".into()).is_err());
+        fs::rename(&file, root.join("moved"))?;
+        assert!(one(file.clone()).is_err());
+        fs::write(&file, "replacement")?;
+        assert_ne!(one(file)?, source);
         fs::remove_dir_all(root)
     }
 }

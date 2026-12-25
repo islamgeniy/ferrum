@@ -49,12 +49,14 @@ pub(super) fn tip(id: Id, state: &State) -> impl Fn(&mut Window, &mut App) -> An
 pub(super) enum Face {
     Icon(Icon),
     Text(&'static str),
+    /// A word with an arrow to the left or right pane.
+    Toward(&'static str, Icon),
 }
 
 /// A toolbar button. A command that cannot run is dimmed but still explains itself.
 pub(super) fn tool(id: Id, face: Face, on: bool, state: &State, look: Look) -> Stateful<Div> {
     let dim = id.blocked(state).is_some();
-    let text = matches!(face, Face::Text(_));
+    let text = matches!(face, Face::Text(_) | Face::Toward(..));
     let color = match (dim, on) {
         (true, _) if text => look.text2,
         (true, _) => look.border,
@@ -83,12 +85,31 @@ pub(super) fn tool(id: Id, face: Face, on: bool, state: &State, look: Look) -> S
         .child(match face {
             Face::Icon(shape) => icon(shape, 16., color).into_any_element(),
             Face::Text(text) => text.into_any_element(),
+            Face::Toward(text, arrow) => {
+                let arrow_first = arrow == Icon::ToLeft;
+                let arrow = icon(arrow, 14., color);
+                let line = div().flex().items_center().gap(px(4.));
+                if arrow_first {
+                    line.child(arrow).child(text)
+                } else {
+                    line.child(text).child(arrow)
+                }
+                .into_any_element()
+            }
         })
         .tooltip(tip(id, state))
 }
 
 /// A bordered text button, for the bar and other views.
 pub(super) fn button(id: &'static str, text: &'static str, look: Look) -> Stateful<Div> {
+    still_button(id, text, look).hover(|s| {
+        s.border_color(rgb(look.accent))
+            .text_color(rgb(look.accent))
+    })
+}
+
+/// The same button without an answer to the pointer.
+pub(super) fn still_button(id: &'static str, text: &'static str, look: Look) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -103,10 +124,6 @@ pub(super) fn button(id: &'static str, text: &'static str, look: Look) -> Statef
         .text_color(rgb(look.text))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .hover(|s| {
-            s.border_color(rgb(look.accent))
-                .text_color(rgb(look.accent))
-        })
         .child(text)
 }
 
@@ -201,7 +218,8 @@ pub(super) fn fit(
 }
 
 /// A centered note where the list would be.
-pub(super) fn empty(title: &'static str, note: &'static str, look: Look) -> Div {
+pub(super) fn empty(title: impl Into<SharedString>, note: &'static str, look: Look) -> Div {
+    let title = title.into();
     div()
         .flex_1()
         .flex()
@@ -235,11 +253,13 @@ fn skipped(widths: &[Pixels], room: Pixels) -> usize {
 
 impl Explorer {
     /// The folders on the way to this one, as many as fit. Each opens on a click.
+    /// With `asks`, a click beside them opens Go to Folder.
     pub(super) fn path_view(
         &self,
         max: usize,
         room: Pixels,
         focused: bool,
+        asks: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -274,8 +294,13 @@ impl Explorer {
             .flex()
             .items_center()
             .px_1()
+            .id("path")
             .text_size(SIZE)
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            // The other folders stop a click on them.
+            .when(asks, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| this.click(Id::GoTo, window, cx)))
+            });
         for (i, (text, folder)) in crumbs.into_iter().enumerate() {
             let crumb = div().id(("crumb", i)).flex_none().px(PADDING / 2.);
             view = if i == last {
@@ -291,6 +316,7 @@ impl Explorer {
                         .text_color(rgb(look.text2))
                         .hover(|s| s.text_color(rgb(look.accent)))
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
                             this.uncover(window, cx);
                             this.act(Action::Jump(folder.clone()), cx)
                         }))

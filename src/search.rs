@@ -1,9 +1,5 @@
 //! A search owns one in-memory index. Only the worker touches the filesystem.
-use ferrum::{
-    order,
-    unfinished::{fold, Names},
-    FileKind,
-};
+use ferrum::{matching::loose, order, unfinished::Names, FileKind};
 use rustix::fs::{statat, AtFlags, Dir, FileType};
 use std::{
     cmp::Reverse,
@@ -49,9 +45,8 @@ struct Item {
     modified: Option<i64>,
 }
 
-/// Case and the way accents are stored make no difference.
 fn folded(name: &OsStr) -> String {
-    fold(Path::new(name)).to_string_lossy().into_owned()
+    loose(&name.to_string_lossy())
 }
 
 /// Names and kinds without dates, for volumes that only describe one item at a

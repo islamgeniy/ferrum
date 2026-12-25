@@ -14,12 +14,15 @@ pub(super) enum Scan {
     Recover(PathBuf, bool),
     Reveal(PathBuf, bool, u64),
     List(PathBuf, bool),
+    Go(PathBuf, bool),
 }
 
 impl Scan {
     pub(super) fn run(self) -> io::Result<Browser> {
         match self {
             Self::Open(path) => Browser::open(path),
+            // Somebody asked for this path by name, so a link may lead there.
+            Self::Go(path, hidden) => Browser::scan(path.canonicalize()?, hidden),
             Self::Recover(path, hidden) => {
                 // Never redirect through a replacement link on the way up.
                 // Keep scanning on this worker so a slow mount cannot block the UI.
@@ -290,6 +293,13 @@ impl BackgroundBrowser {
         Ok(())
     }
 
+    /// Go to a folder that somebody chose by its path.
+    pub fn go(&mut self, path: PathBuf) -> io::Result<()> {
+        let hidden = self.current().ok_or(io::ErrorKind::WouldBlock)?.hidden;
+        self.enqueue(Scan::Go(path, hidden));
+        Ok(())
+    }
+
     /// Reveal a search hit only if it still belongs to this tree and listing.
     pub fn reveal(&mut self, relative: &std::path::Path, inode: u64) -> io::Result<()> {
         let browser = self.current().ok_or(io::ErrorKind::WouldBlock)?;
@@ -482,7 +492,7 @@ mod tests {
                 let (path, hidden) = match job {
                     Scan::Open(path) => (path, true),
                     Scan::List(path, hidden) => (path, hidden),
-                    Scan::Enter(..) | Scan::Recover(..) | Scan::Reveal(..) => {
+                    Scan::Enter(..) | Scan::Recover(..) | Scan::Reveal(..) | Scan::Go(..) => {
                         panic!("unexpected directory selection")
                     }
                 };

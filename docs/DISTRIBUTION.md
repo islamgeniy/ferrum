@@ -16,6 +16,7 @@ The graphical browser can change files. Try it first in a disposable folder. Git
 | A folder won't open | Check its permissions and the app's access in System Settings → Privacy & Security. Retry opening the folder. Press ⌘R to reload the current listing. |
 | A volume disappeared | Reconnect it at its original path and press ⌘R. To leave the stale listing, choose **Find parent** (⇧⌘↑). Confirm the folder and selection before editing. |
 | A copy or move failed | Inspect the source and destination in Finder. Check available space and write access. Keep the original until you verify the destination. Resolve name conflicts before retrying. |
+| Pinned folders or tabs are gone, or Ferrum starts with an odd window | Quit Ferrum. Look in `~/Library/Application Support/Ferrum/` for `state.json.unreadable`, which is a file that Ferrum set aside. Delete `state.json` to start over. Your own files are not affected. |
 | You sent the wrong item to Trash | Open Trash in Finder and choose **Put Back** if available. Otherwise drag the item to a safe folder. If Trash was emptied, check your backups. |
 
 For persistent problems, [open an issue](https://github.com/islamgeniy/ferrum/issues/new) with the build version, chip, macOS version, redacted error and reproduction steps. Omit private paths and credentials.
