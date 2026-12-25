@@ -1,6 +1,7 @@
 use super::{
     arrange::Arrangement,
     bar::{hints, Tone},
+    follow::Follow,
     toolbar::{tip, tool, Face},
     *,
 };
@@ -17,7 +18,7 @@ pub(super) struct Pane<T> {
 }
 
 impl<T> Pane<T> {
-    fn new(tab: T) -> Self {
+    pub(super) fn new(tab: T) -> Self {
         Self {
             tabs: vec![tab],
             active: 0,
@@ -51,6 +52,8 @@ pub(super) struct Workspace {
     pub(super) active: usize,
     pub(super) split: bool,
     pub(super) sidebar: sidebar::Sidebar,
+    /// The second pane shows what is selected in the first.
+    pub(super) follow: Option<Follow>,
     /// The volumes when tabs were told about them last.
     volumes: Vec<volumes::Volume>,
     title: String,
@@ -108,6 +111,7 @@ impl Workspace {
             active: layout.active,
             split: layout.split,
             sidebar: sidebar::Sidebar::new(cx),
+            follow: None,
             volumes: volumes::get(cx).to_vec(),
             title: String::new(),
             hints: false,
@@ -157,7 +161,8 @@ impl Workspace {
         let layout = state::Layout {
             panes: panes.collect(),
             active: self.active,
-            split: self.split,
+            // Follow is over when Ferrum quits.
+            split: self.split && self.follow.is_none(),
         };
         let view = window.viewport_size();
         let size = (f32::from(view.width), f32::from(view.height));
@@ -271,7 +276,8 @@ impl Workspace {
             let folder = self.panes[*side].current().read(cx).browser.current();
             folder.map(Browser::path) == item.parent()
         };
-        let sides = if self.split {
+        // A pane that follows does not show its own folder.
+        let sides = if self.split && self.follow.is_none() {
             vec![here, 1 - here]
         } else {
             vec![here]
@@ -316,6 +322,13 @@ impl Workspace {
     pub(super) fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
         self.sidebar.focused = false;
+        self.tell_tabs(cx);
+        self.panes[side].current().read(cx).focus.focus(window);
+        cx.notify();
+    }
+
+    /// Tabs draw themselves and have to know about the window around them.
+    pub(super) fn tell_tabs(&self, cx: &mut Context<Self>) {
         for pane in &self.panes {
             let (tab, tabs) = (pane.current(), pane.tabs.len());
             let view = tab.read(cx);
@@ -328,11 +341,9 @@ impl Workspace {
                 });
             }
         }
-        self.panes[side].current().read(cx).focus.focus(window);
-        cx.notify();
     }
 
-    fn duplicate(
+    pub(super) fn duplicate(
         &self,
         side: usize,
         window: &mut Window,
@@ -349,6 +360,7 @@ impl Workspace {
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_follow(false, cx);
         if self.panes.len() == 1 {
             let second = self.duplicate(self.active, window, cx);
             self.panes.push(Pane::new(second));
@@ -366,6 +378,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_follow(false, cx);
         let here = self.active;
         if self.panes.len() == 1 {
             let (folder, item) = match visit {
@@ -410,9 +423,17 @@ impl Workspace {
             tab.update(cx, |view, cx| view.close_overlay(cx));
         }
         match id {
-            Id::NewTab => self.new_tab(side, window, cx),
-            Id::CloseTab => self.close(side, self.panes[side].active, window, cx),
+            Id::NewTab => {
+                self.end_follow(true, cx);
+                self.new_tab(side, window, cx)
+            }
+            Id::CloseTab => {
+                self.end_follow(true, cx);
+                self.close(side, self.panes[side].active, window, cx)
+            }
             Id::Split => self.toggle(window, cx),
+            Id::Follow => self.toggle_follow(window, cx),
+            Id::SwitchPane if self.follow.is_some() => self.enter_followed(None, window, cx),
             Id::SwitchPane => self.focus(1 - side, window, cx),
             Id::Sidebar => self.toggle_sidebar(window, cx),
             Id::GoSidebar if self.sidebar.focused => self.leave_sidebar(window, cx),
@@ -575,6 +596,21 @@ impl Workspace {
                 )
                 .child(button(Id::CopyTo, toward("Copy", "Copy…"), false, cx))
                 .child(button(Id::MoveTo, toward("Move", "Move…"), false, cx))
+                .when(width >= look.wide(600.), |d| {
+                    d.child(
+                        div()
+                            .mx(px(6.))
+                            .w(px(1.))
+                            .h(px(16.))
+                            .bg(rgb(look.separator)),
+                    )
+                    .child(button(
+                        Id::Follow,
+                        Face::Text("Follow"),
+                        self.follow.is_some(),
+                        cx,
+                    ))
+                })
                 .into_any_element()
         } else {
             let max = if width < px(560.) { 3 } else { 5 };
@@ -894,6 +930,7 @@ impl Workspace {
         let (behind, edge, shape) = match message.tone {
             _ if show_hints => (look.chrome, look.border, None),
             Tone::Plain => (look.chrome, look.border, None),
+            Tone::Note => (look.chrome, look.border, Some((Icon::Error, look.text2))),
             Tone::Good => (look.chrome, look.border, Some((Icon::Done, look.ok))),
             Tone::Busy => (look.chrome, look.border, Some((Icon::Running, look.accent))),
             Tone::Warning => (look.warn_tint, look.warn, Some((Icon::Warning, look.warn))),
@@ -1062,22 +1099,35 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.title = title;
         }
+        if self.follow.is_some() && self.arrangement(window, cx).stacked {
+            self.end_follow(true, cx);
+            let tab = self.panes[self.active].current().clone();
+            tab.update(cx, |tab, _| {
+                tab.notice = Some(Notice::note("Follow is off. It needs a wider window."));
+            });
+        }
+        self.follow_selection(cx);
         let arrangement = self.arrangement(window, cx);
         let both = self.split && !arrangement.stacked;
         let sides: Vec<_> = (0..self.panes.len())
             .filter(|&side| both || self.active == side)
             .collect();
-        let tabs = sides.iter().any(|&side| self.panes[side].tabs.len() > 1);
+        // Both lists start at the same height, and the other pane has no tabs now.
+        let tabs = self.follow.is_none();
+        let tabs = tabs && sides.iter().any(|&side| self.panes[side].tabs.len() > 1);
         // Overlays start below the column titles.
         let above = if tabs { 28. } else { 0. } + if both { 28. } else { 0. };
         let top = px(above + look.row() + 6.);
         let tab = self.panes[self.active].current().clone();
+        let cramped = window.viewport_size().width < look.wide(600.);
         for &side in &sides {
             let tab = self.panes[side].current().clone();
             let other = self.panes.get(1 - side).filter(|_| self.split);
             let other = other.map(|pane| pane.current().read(cx));
             let beside = other.map(|other| other.path().to_owned());
+            let following = self.follow.is_some();
             let waits = other.and_then(|other| match other {
+                _ if following => Some(follow::WAITS),
                 other if other.loading => Some("Other pane is still loading"),
                 other if other.browser.stale() || other.browser.current().is_none() => {
                     Some("The folder in the other pane is unavailable")
@@ -1088,6 +1138,8 @@ impl Render for Workspace {
                 tab.width = px(arrangement.pane);
                 tab.beside = beside.filter(|beside| beside != tab.path());
                 tab.beside_waits = waits;
+                tab.following = following;
+                tab.cramped = cramped;
             });
         }
         let state = self.panes[self.active].current().read(cx).state(cx);
@@ -1110,7 +1162,10 @@ impl Render for Workspace {
             if side == 1 && both {
                 body = body.child(div().flex_none().w(px(1.)).h_full().bg(rgb(look.border)));
             }
-            body = body.child(self.pane(side, tabs, arrangement, window, cx));
+            body = match self.follow.as_ref().filter(|_| side != self.active) {
+                Some(follow) => body.child(self.follow_view(follow, arrangement, window, cx)),
+                None => body.child(self.pane(side, tabs, arrangement, window, cx)),
+            };
         }
         div()
             .size_full()

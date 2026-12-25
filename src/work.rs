@@ -348,10 +348,11 @@ impl Work {
             (Ok(()), ..) => {
                 let _ = origin.update(cx, |tab, cx| {
                     let was = source.map(commands::folder_name).unwrap_or_default();
-                    tab.notice = Some(match operation {
+                    let text = match operation {
                         Operation::Rename(..) => format!("Renamed {was} to {name}"),
                         _ => format!("Moved {was} to the Trash"),
-                    });
+                    };
+                    tab.notice = Some(text.into());
                     cx.notify();
                 });
             }

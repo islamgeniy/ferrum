@@ -89,6 +89,7 @@ commands! {
     Commands    Folder "Commands…"                ["cmd-k", "cmd-shift-p"] ""
     ShowResult  Window "Show Last Result"         ["cmd-j"]                "copied moved created arrived"
     Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
+    Follow      Window "Second Pane Follows"      ["cmd-alt-\\"]          "split beside selection"
     SwitchPane  Window "Switch Pane"              ["tab"]                  "other focus"
     Sidebar     Window "Toggle Sidebar"           ["cmd-ctrl-s"]           "places show hide"
     GoSidebar   Window "Go to Sidebar"            ["shift-tab"]            "places focus"
@@ -157,6 +158,9 @@ pub(super) struct State {
     sidebar: bool,
     /// The preview is open.
     previewing: bool,
+    following: bool,
+    /// Why the second pane cannot follow.
+    follow_waits: Option<&'static str>,
     /// The folder that can be pinned, and whether it is already.
     pin: Option<(String, bool)>,
 }
@@ -213,6 +217,8 @@ impl Id {
         // Tabs and panes stay usable while a file operation runs.
         match self {
             NewTab | Split | Sidebar | GoSidebar | Forget => return None,
+            Follow if state.following => return None,
+            Follow => return state.follow_waits,
             SwitchPane => return (!state.split).then_some("Open two panes first"),
             ShowResult if state.result.is_some() => return None,
             ShowResult if state.working => return Some("It is not finished yet"),
@@ -268,6 +274,7 @@ impl Id {
             (MoveTo | Rename | Trash, _) if state.change_waits.is_some() => state.change_waits,
             (Open, Kind::Link) => Some("Links are not opened"),
             (Open, Kind::Other) => Some("Select a file, package or folder"),
+            (Preview, _) if state.following => Some("The second pane already shows it"),
             (QuickLook, _) if state.quick_look => Some("Close the open Quick Look window first"),
             (QuickLook, Kind::Link | Kind::Other) => Some("Select a file or folder"),
             (Contents, kind) if kind != Kind::Package => Some("Select a package"),
@@ -343,6 +350,8 @@ impl Id {
             },
             Split if state.split => "Show one pane".into(),
             Split => "Show a second pane beside this one".into(),
+            Follow if state.following => "Stop following".into(),
+            Follow => "Show whatever is selected in a second pane".into(),
             SwitchPane => "Move the focus to the other pane".into(),
             Sidebar if state.sidebar => "Hide the sidebar".into(),
             Sidebar => "Show the sidebar".into(),
@@ -458,6 +467,13 @@ impl Explorer {
             aside: self.aside,
             sidebar: state::get(cx).sidebar,
             previewing: self.preview.is_some(),
+            following: self.following,
+            follow_waits: if self.cramped {
+                Some("Needs a wider window")
+            } else {
+                let remote = volumes::remote(self.path(), cx);
+                remote.then_some("Off on network drives")
+            },
             pin: self.pin_target().map(|path| {
                 let pinned = state::get(cx).pinned().contains(&path);
                 (folder_name(&path), pinned)
@@ -476,7 +492,7 @@ impl Explorer {
     /// Say why a command did nothing, unless the bar already does.
     pub(super) fn refuse(&mut self, id: Id, reason: &str, cx: &mut Context<Self>) {
         if !self.busy && !self.loading {
-            self.notice = Some(id.refusal(reason));
+            self.notice = Some(Notice::note(id.refusal(reason)));
             cx.notify();
         }
     }
@@ -525,6 +541,7 @@ impl Explorer {
             Id::SortSize => self.sort(Column::Size, cx),
             Id::Commands => self.toggle_palette(cx),
             Id::Split
+            | Id::Follow
             | Id::SwitchPane
             | Id::Sidebar
             | Id::GoSidebar
@@ -566,11 +583,12 @@ impl Explorer {
         state::change(cx, |saved| pinned = saved.toggle_pin(&path));
         let name = folder_name(&path);
         let count = state::get(cx).pinned().len();
-        self.notice = Some(match pinned {
+        let text = match pinned {
             true if count < 10 => format!("Pinned {name} as ⌘{count}"),
             true => format!("Pinned {name}"),
             false => format!("Unpinned {name}"),
-        });
+        };
+        self.notice = Some(text.into());
     }
 
     /// Copy the real path. The name on screen may have unusual characters escaped.
@@ -580,7 +598,7 @@ impl Explorer {
         };
         match self.path().join(&entry.name).into_os_string().into_string() {
             Ok(path) => {
-                self.notice = Some(format!("Copied the path of {}", display(&entry.name)));
+                self.notice = Some(format!("Copied the path of {}", display(&entry.name)).into());
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
             }
             Err(_) => self.error = Some("This path cannot be written as text.".into()),
@@ -802,6 +820,7 @@ mod tests {
                 Larger,
                 ShowResult,
                 Split,
+                Follow,
                 SwitchPane,
                 Sidebar,
                 GoSidebar,
@@ -845,6 +864,24 @@ mod tests {
         ] {
             assert_eq!(id.refusal("Select an item"), words);
         }
+    }
+
+    #[test]
+    fn follow_says_why_it_cannot_start_but_can_always_stop() {
+        use Id::*;
+        let narrow = State {
+            follow_waits: Some("Needs a wider window"),
+            ..ready(Kind::File)
+        };
+        assert_eq!(Follow.blocked(&narrow), Some("Needs a wider window"));
+        let following = State {
+            following: true,
+            ..narrow
+        };
+        assert_eq!(Follow.blocked(&following), None);
+        assert_eq!(Follow.says(&following), "Stop following");
+        // Two places would show the same item.
+        assert!(Preview.blocked(&following).is_some());
     }
 
     #[test]

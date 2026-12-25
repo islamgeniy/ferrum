@@ -225,6 +225,8 @@ fn report(subject: &Subject, count: bool) -> Report {
 #[derive(Default)]
 pub(super) struct Glance {
     shown: Option<(Subject, Report)>,
+    /// The next item, while something else about it is still missing.
+    ready: Option<(Subject, Report)>,
     /// The item that is selected now.
     wanted: Option<Subject>,
     /// The next item takes so long that the old one should go.
@@ -234,12 +236,14 @@ pub(super) struct Glance {
 }
 
 impl Glance {
-    /// Show this item. `slot` finds the glance in its view once it is loaded.
-    /// Returns whether that is another item than before.
+    /// Show this item. `slot` finds the glance in its view once it is loaded. With
+    /// `hold`, the last item stays until `promote`. Returns whether that is another
+    /// item than before.
     pub(super) fn look<V: 'static>(
         &mut self,
         subject: Option<Subject>,
         count: bool,
+        hold: bool,
         slot: fn(&mut V) -> Option<&mut Glance>,
         cx: &mut Context<V>,
     ) -> bool {
@@ -253,6 +257,7 @@ impl Glance {
             PAUSE
         };
         self.wanted.clone_from(&subject);
+        self.ready = None;
         self.late = false;
         let Some(subject) = subject else {
             self.clear(cx);
@@ -274,15 +279,34 @@ impl Glance {
             let report = worker.spawn(async move { report(&asked, count) }).await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(glance) = slot(view) {
-                    glance.forget_image(cx);
-                    glance.shown = Some((subject, report));
-                    glance.late = false;
-                    glance.slow = None;
+                    if hold {
+                        glance.ready = Some((subject, report));
+                    } else {
+                        glance.forget_image(cx);
+                        glance.shown = Some((subject, report));
+                        glance.late = false;
+                        glance.slow = None;
+                    }
                     cx.notify();
                 }
             });
         }));
         true
+    }
+
+    /// The next item, if it is only held back.
+    pub(super) fn next(&self) -> Option<&Subject> {
+        self.ready.as_ref().map(|(subject, _)| subject)
+    }
+
+    /// Show the item that was held back.
+    pub(super) fn promote(&mut self, cx: &mut App) {
+        if let Some(ready) = self.ready.take() {
+            self.forget_image(cx);
+            self.shown = Some(ready);
+            self.late = false;
+            self.slow = None;
+        }
     }
 
     pub(super) fn clear(&mut self, cx: &mut App) {
@@ -463,6 +487,7 @@ impl Explorer {
         preview.look(
             subject,
             !remote,
+            false,
             |this: &mut Self| this.preview.as_mut(),
             cx,
         );

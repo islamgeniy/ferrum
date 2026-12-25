@@ -187,9 +187,9 @@ impl Workspace {
         }
         let tab = self.panes[self.active].current().clone();
         tab.update(cx, |tab, cx| {
-            tab.notice = Some(format!(
+            tab.notice = Some(Notice::note(format!(
                 "Nothing is pinned as ⌘{number}. Select a folder and press ⌃⌘T to pin it."
-            ));
+            )));
             cx.notify();
         });
     }

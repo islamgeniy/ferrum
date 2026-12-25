@@ -22,6 +22,7 @@ mod benchmark;
 mod arrange;
 #[path = "../bar.rs"]
 mod bar;
+use bar::Notice;
 #[path = "../columns.rs"]
 mod columns;
 use columns::{Beside, Clock, Columns};
@@ -35,6 +36,8 @@ mod field;
 #[path = "../file_actions.rs"]
 mod file_actions;
 use file_actions::Edit;
+#[path = "../follow.rs"]
+mod follow;
 #[path = "../git_status.rs"]
 mod git_status;
 #[path = "../go.rs"]
@@ -99,11 +102,17 @@ struct Explorer {
     palette: Option<palette::Palette>,
     item_menu: Option<item_menu::ItemMenu>,
     preview: Option<preview::Glance>,
+    /// It was below the list when that was drawn last.
+    below: bool,
     search: Option<search_view::Search>,
     go: Option<go::Go>,
     confirm: Option<transfer::Confirm>,
     /// The folder in the other pane, if both are on screen.
     beside: Option<PathBuf>,
+    /// The other pane shows what is selected here.
+    following: bool,
+    /// The window is too narrow for two lists.
+    cramped: bool,
     /// Why nothing can be copied there now.
     beside_waits: Option<&'static str>,
     /// A folder that somebody asked for by name.
@@ -137,7 +146,7 @@ struct Explorer {
     busy: bool,
     work: work::Shared,
     reveal: Option<PathBuf>,
-    notice: Option<String>,
+    notice: Option<Notice>,
     error: Option<String>,
 }
 
@@ -231,11 +240,14 @@ impl Explorer {
             palette: None,
             item_menu: None,
             preview: None,
+            below: false,
             search: None,
             go: None,
             confirm: None,
             beside: None,
             beside_waits: None,
+            following: false,
+            cramped: false,
             going: None,
             history: History::default(),
             split: false,
@@ -666,7 +678,8 @@ impl Explorer {
                     self.filter_key(key, cx);
                 }
                 "c" | "x" if !key.modifiers.shift => {
-                    self.notice = Some("Files are copied with ⌘D and moved with ⇧⌘M.".into());
+                    self.notice =
+                        Some(Notice::note("Files are copied with ⌘D and moved with ⇧⌘M."));
                     cx.notify();
                 }
                 _ => return false,
@@ -739,28 +752,11 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const GAP: Pixels = px(7.);
-        const AFTER_NAME: Pixels = px(12.);
         let look = look(cx);
-        // Everything beside the name: margins, padding, borders and columns.
-        let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
-        let name = toolbar::fit(
-            &display(&entry.name),
-            self.list_width(cx) - taken - look.wide(beside.columns.width()),
-            look.names(),
-            FontWeight::NORMAL,
-            window,
-        );
         let selected = self.selected == index;
         let (active, idle) = (selected && focused, selected && !focused);
-        let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
-        let color = if active {
-            look.sel_text
-        } else if shape == Icon::Folder {
-            look.folder
-        } else {
-            look.text2
-        };
+        let width = self.list_width(cx);
+        let name = columns::name_cell(entry, width, beside.columns, active, look, window);
         let git = self
             .git
             .as_ref()
@@ -820,19 +816,7 @@ impl Explorer {
                     cx.stop_propagation();
                 }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(GAP)
-                    .pr(AFTER_NAME)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(icon(shape, look.icon(), color))
-                    .child(name),
-            )
+            .child(name)
             .children(beside.cells(entry, git, color2, active, look))
     }
 
@@ -927,6 +911,12 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_preview(cx);
+        let below = self.preview.is_some() && self.list_width(cx) == self.width;
+        if below && !std::mem::replace(&mut self.below, below) {
+            // The list has just become shorter.
+            self.scroll_to_selected(ScrollStrategy::Center);
+        }
+        self.below = below;
         let count = self.row_count();
         let filter = self.filter_text(cx);
         let titled = count > 0 || self.has_filter();
@@ -1006,7 +996,8 @@ impl Render for Explorer {
                             }),
                         )
                         .track_scroll(self.scroll.clone())
-                        .size_full(),
+                        .flex_1()
+                        .min_h_0(),
                     ),
                 )
             });

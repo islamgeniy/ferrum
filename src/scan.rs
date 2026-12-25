@@ -187,14 +187,29 @@ impl BackgroundBrowser {
         Self::start(path, notify, Scan::run)
     }
 
+    /// A worker with nothing to do until `list` names a folder.
+    pub fn waiting(notify: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::begin(PathBuf::new(), None, notify, Scan::run)
+    }
+
     fn start(
         path: PathBuf,
+        notify: impl Fn() + Send + 'static,
+        scan: impl FnMut(Scan) -> io::Result<Browser> + Send + 'static,
+    ) -> io::Result<Self> {
+        let first = Scan::Open(path.clone());
+        Self::begin(path, Some(first), notify, scan)
+    }
+
+    fn begin(
+        path: PathBuf,
+        pending: Option<Scan>,
         notify: impl Fn() + Send + 'static,
         mut scan: impl FnMut(Scan) -> io::Result<Browser> + Send + 'static,
     ) -> io::Result<Self> {
         let shared = Arc::new((
             Mutex::new(Mailbox {
-                pending: Some(Scan::Open(path.clone())),
+                pending,
                 ..Mailbox::default()
             }),
             Condvar::new(),
@@ -291,6 +306,12 @@ impl BackgroundBrowser {
         }
         self.enqueue(Scan::List(path, hidden));
         Ok(())
+    }
+
+    /// List a folder that is on screen in another listing. A newer call takes the
+    /// place of one that has not started.
+    pub fn list(&mut self, path: PathBuf, hidden: bool) {
+        self.enqueue(Scan::List(path, hidden));
     }
 
     /// Go to a folder that somebody chose by its path.

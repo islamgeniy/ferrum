@@ -22,7 +22,7 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑, ↓, Page Up, Page Down, Home and End to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search, previews and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all.
+The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all.
 
 ## The window
 
@@ -43,6 +43,14 @@ Click a column title to sort by it, and click again to turn the order around. �
 
 Each folder keeps its order. A folder with more than about 2,000 items shows names at once and fills in sizes and dates a moment later. Sorting it by size or date waits for them.
 
+## Let the second pane follow
+
+Press ⌥⌘\ and the second pane shows whatever you select in the first: what is in a folder, or the preview of a file, with the facts below. The toolbar has a **Follow** button while both panes are on screen. Press ⌥⌘\ again to stop. A second pane that Follow opened then closes.
+
+The second pane only shows. It keeps its own folder underneath, and nothing can be copied or moved to it until Follow ends. Tab or a click goes into the folder it shows, which then opens there for good. ⌥Return opens the selected folder there without moving the focus.
+
+Follow reads a folder 120 milliseconds after the last key, with a worker of its own, so a very large folder does not slow the first pane down. It needs a window at least 600 points wide. On a network drive it is off.
+
 ## Find a name in the list
 
 Type the first letters of a name to jump to it. If nothing starts with them, Ferrum looks for them inside names. ↑ and ↓ then go through the matches. The letters clear 1.5 seconds after the last one.
@@ -51,7 +59,7 @@ Press ⌥⌘F to filter. The list then shows only names that have the text in th
 
 Case and accents make no difference, so `resume` finds `Résumé`.
 
-Escape takes back one thing at a time: letters, the filter, then a message.
+Escape takes back one thing at a time: letters, the filter, the preview, then a message.
 
 ## Go to a folder
 
@@ -125,11 +133,16 @@ Right-click or Control-click a row for commands on that item. Right-click the em
 
 Double-click a file or macOS package, or select it and press ⌘O. **Open** in Commands does the same. Ferrum checks the selected item again, then asks macOS to open it as Finder would. Opening an app or script runs it. On a folder, double-click or ⌘O enters it. Links are not opened. If no app handles that kind of file, set one in Finder with Open With.
 
-Return and Space show the built-in preview for files instead.
+Return and Space show the built-in preview of a file instead.
 
-## File previews
+## Preview
 
-Select a regular file and press Space or Return. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
+Press Space to open the preview of the selected item, and Space or Escape to close it. Return does the same for a file. The preview stays in the pane: beside a wide list, below a narrow one. The list keeps the keys, and the preview shows whatever you select next. The other pane is never covered.
+
+- Ferrum shows the first 64 KB of UTF-8 text, or a still picture of a PNG, JPEG, GIF or WebP file. Pictures can have up to 16 MB, 16 megapixels and 8192 pixels per side.
+- Below that are the whole name, however long it is, the size and kind, and when the item was changed and created. For a folder it says how many items are inside.
+- Moving through a list quickly reads only the item where you stop. Links are never followed, and the selected file is checked again before it is read.
+- A file that is in iCloud and not on this Mac is not read, because that would download it. Items in folders on network drives are not counted.
 
 Press ⌘Y or choose **Quick Look** from Commands to open a separate macOS Quick Look window for a file or folder. Ferrum uses the system `qlmanage -p` command and allows one Quick Look session per tab. Close the system window before previewing another item in that tab. Space still uses Ferrum’s built-in preview.
 
@@ -184,7 +197,7 @@ When macOS reports that a volume was ejected or connected, Ferrum reads the fold
 
 ## What Ferrum remembers
 
-Ferrum saves your pinned folders, up to 500 folders you opened with their order and selected item, the recent folders, the open tabs, and the size of the window and the text. They are in `~/Library/Application Support/Ferrum/state.json`, which only your account can read. Nothing is sent anywhere.
+Ferrum saves your pinned folders, up to 500 folders you opened with their order and selected item, the recent folders, the open tabs, and the size of the window and the text. Follow, filters and running copies are not saved. The rest is in `~/Library/Application Support/Ferrum/state.json`, which only your account can read. Nothing is sent anywhere.
 
 **Clear Remembered Folders…** in the View menu forgets the opened and recent folders. Pinned folders stay. To reset everything, quit Ferrum and delete the file. A file that Ferrum cannot understand is set aside as `state.json.unreadable`.
 
@@ -196,7 +209,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The rules for the width of panes and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The preview and Follow show items with `src/preview.rs`. The rules for the width of panes, the preview and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

@@ -305,11 +305,14 @@ fn command_row(
         }))
 }
 
-/// The area around a list of rows.
+/// The area around a list of rows. The list has to grow into it. A height of 100%
+/// can turn out as nothing while the area itself is still being measured.
 pub(super) fn rows() -> Div {
     div()
         .flex_1()
         .min_h_0()
+        .flex()
+        .flex_col()
         .px(px(6.))
         .pt(px(2.))
         .overflow_hidden()
