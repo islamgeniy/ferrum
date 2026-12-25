@@ -24,8 +24,8 @@ Each release builds on the previous one. The first usable graphical build is v0.
 
 1. Open a folder with two subfolders and several screens of files. Enter the first subfolder, scroll down and select a file. Note the first visible row.
 2. Press ⌘T, go up and enter the second subfolder. Use Control-Tab to return. Check the selected file and first visible row, then use ⌘[ and ⌘] to go back and forward.
-3. Choose Split. In the new pane, go up and select a different row. Press Tab and move the selection. Only the pane with the blue highlight should respond.
-4. Choose Single, then Split. Check both listings and selections. Close a tab with ⌘W and verify the other pane keeps its tabs and history.
+3. Press ⌘\. In the new pane, go up and select a different row. Press Tab and move the selection. Only the pane with the colored line should respond.
+4. Press ⌘\ twice. Check both listings and selections. Close a tab with ⌘W and verify the other pane keeps its tabs and history.
 
 ## v0.4 search check
 

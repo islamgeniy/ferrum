@@ -1,5 +1,5 @@
 //! User-requested Git snapshots, scoped to one displayed directory.
-use super::*;
+use super::{theme::Colors, *};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -52,15 +52,15 @@ impl Mark {
             Self::Mixed
         }
     }
-    fn label(self) -> (&'static str, u32) {
+    fn label(self, colors: &Colors) -> (&'static str, u32) {
         match self {
-            Self::Staged => ("Staged", 0x14704b),
-            Self::Modified => ("Modified", 0x935211),
-            Self::Both => ("Staged + edits", 0x935211),
-            Self::Untracked => ("Untracked", MUTED),
-            Self::Conflict => ("Conflict", DANGER),
-            Self::Deleted => ("Deleted", DANGER),
-            Self::Mixed => ("Changes", INDIGO),
+            Self::Staged => ("Staged", colors.ok),
+            Self::Modified => ("Modified", colors.warn),
+            Self::Both => ("Staged + edits", colors.warn),
+            Self::Untracked => ("Untracked", colors.text2),
+            Self::Conflict => ("Conflict", colors.danger),
+            Self::Deleted => ("Deleted", colors.danger),
+            Self::Mixed => ("Changes", colors.accent),
         }
     }
 }
@@ -159,11 +159,11 @@ fn parse(prefix: &[u8], bytes: &[u8]) -> io::Result<Report> {
 }
 
 impl Snapshot {
-    pub(super) fn label(&self, name: &OsStr) -> Option<(&'static str, u32)> {
+    pub(super) fn label(&self, name: &OsStr, colors: &Colors) -> Option<(&'static str, u32)> {
         let Self::Ready(report) = self else {
             return None;
         };
-        report.rows.get(name).map(|m| m.label())
+        report.rows.get(name).map(|m| m.label(colors))
     }
     pub(super) fn summary(&self) -> String {
         match self {

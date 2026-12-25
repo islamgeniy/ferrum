@@ -7,7 +7,7 @@ default-run = "ferrum"
 
 [features]
 benchmark = ["gui"]
-gui = ["dep:gpui", "dep:async-channel", "dep:objc2-app-kit", "dep:rustix", "dep:image"]
+gui = ["dep:gpui", "dep:async-channel", "dep:objc2-app-kit", "dep:block2", "dep:rustix", "dep:image"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
@@ -19,9 +19,14 @@ name = "ferrum-gui"
 path = "src/bin/ferrum-gui.rs"
 required-features = ["gui"]
 
+# Already part of GPUI. Tests draw the icons with it.
+[dev-dependencies]
+resvg = { version = "0.45", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = "0.3"
 objc2 = "0.6"
 libc = "0.2"
+block2 = { version = "0.6", optional = true }
 rustix = { version = "1", features = ["fs"], optional = true }
-objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent"] }
+objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent"] }

@@ -1,6 +1,6 @@
 use super::*;
 use ferrum::operations::Operation;
-use gpui::{PathPromptOptions, PromptLevel};
+use gpui::PathPromptOptions;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
 use objc2_foundation::{NSSize, NSString};
@@ -107,61 +107,7 @@ fn name_dialog(edit: Edit, initial: &str) -> io::Result<Option<String>> {
 }
 
 impl Explorer {
-    pub(super) fn edit_bar(
-        &self,
-        compact: bool,
-        state: &commands::State,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut bar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .px(px(if compact { 6. } else { 12. }))
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(0xe0e2ec));
-        for (edit, id) in [
-            (Edit::File, Id::NewFile),
-            (Edit::Folder, Id::NewFolder),
-            (Edit::Rename, Id::Rename),
-            (Edit::Copy, Id::CopyTo),
-            (Edit::Move, Id::MoveTo),
-            (Edit::Trash, Id::Trash),
-        ] {
-            let disabled = id.blocked(state).is_some();
-            let label = edit.label();
-            bar = bar.child(
-                div()
-                    .id(label)
-                    .flex()
-                    .gap_1()
-                    .px(px(if compact { 5. } else { 8. }))
-                    .py_1()
-                    .rounded_md()
-                    .text_size(px(13.))
-                    .when(edit == Edit::Trash, |d| d.text_color(rgb(DANGER)))
-                    .when(disabled, |d| d.opacity(0.45))
-                    .when(!disabled, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(PANEL)))
-                            .on_click(Self::press(id, cx))
-                    })
-                    .child(label)
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(11.))
-                                .child(id.command().shortcut()),
-                        )
-                    }),
-            );
-        }
-        bar
-    }
-
-    pub(super) fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         if self.mutations_disabled() {
             return;
         }
@@ -189,15 +135,6 @@ impl Explorer {
                 prompt: Some(edit.label().into()),
             })
         });
-        let trash = (edit == Edit::Trash).then(|| {
-            window.prompt(
-                PromptLevel::Warning,
-                "Move this item to Trash?",
-                Some(&display(source.as_os_str())),
-                &["Cancel", "Move to Trash"],
-                cx,
-            )
-        });
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = async {
@@ -208,8 +145,9 @@ impl Explorer {
                         .map_err(|e| io::Error::other(e.to_string()))?
                         .and_then(|paths| paths.into_iter().next())
                         .map(|folder| folder.join(source.file_name().unwrap()))
-                } else if let Some(prompt) = trash {
-                    (prompt.await.ok() == Some(1)).then_some(source)
+                } else if edit == Edit::Trash {
+                    let answer = trash_dialog::ask(&display(source.as_os_str()))?;
+                    (answer.recv().await == Ok(true)).then_some(source)
                 } else {
                     let name = source.file_name().and_then(OsStr::to_str).unwrap_or("");
                     name_dialog(edit, name)?.map(|name| selection.directory.join(name))

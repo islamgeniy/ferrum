@@ -64,13 +64,15 @@ enum Incoming {
 
 struct DragLabel(String);
 impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = look(cx);
         div()
             .px_3()
             .py_1()
-            .rounded_md()
-            .bg(rgb(INDIGO))
-            .text_color(rgb(PAPER))
+            .rounded(px(5.))
+            .bg(rgb(look.sel))
+            .text_color(rgb(look.sel_text))
+            .text_size(px(13.))
             .max_w(px(280.))
             .truncate()
             .child(self.0.clone())
@@ -80,8 +82,8 @@ impl Render for DragLabel {
 fn target(element: Stateful<Div>, to: Destination, cx: &mut Context<Explorer>) -> Stateful<Div> {
     let folder = to.clone();
     element
-        .drag_over::<Source>(|s, _, _, _| s.border_2().border_color(rgb(INDIGO)))
-        .drag_over::<ExternalPaths>(|s, _, _, _| s.border_2().border_color(rgb(INDIGO)))
+        .drag_over::<Source>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
+        .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
         .on_drop(cx.listener(move |this, source: &Source, w, cx| {
             this.receive_drop(Incoming::Internal(source.clone()), folder.clone(), w, cx);
         }))
