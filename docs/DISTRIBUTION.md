@@ -46,5 +46,6 @@ Use a fresh Apple silicon Mac or clean macOS VM snapshot with no prior Ferrum in
 - [ ] Record the Mac model, architecture, macOS build, commit, app version and final ZIP SHA-256.
 - [ ] Download the candidate with a browser that preserves quarantine. Keep the ZIP intact. Compare `shasum -a 256` on the downloaded ZIP with the expected checksum.
 - [ ] Expand the ZIP in Finder, move Ferrum.app to Applications and disconnect from the network before first launch. Double-click the app. Confirm the expected developer and normal launch without a security override or developer tools.
+- [ ] Open Desktop, Documents and Downloads. If macOS asks for access, confirm that the prompt names Ferrum and says why. Deny one, check the error, then allow it in Privacy & Security and retry.
 - [ ] In a disposable folder, test navigation, split panes, preview, a canceled copy, a copy conflict and recovery from Trash. Quit and reopen. Record each result and any unexpected prompts.
 - [ ] Repeat the first launch online from a fresh snapshot. Record both outcomes. Publish the tested ZIP, checksum, compatibility notes and [performance results](../BENCHMARK.md) only after the checks pass.

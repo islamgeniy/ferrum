@@ -830,6 +830,8 @@ fn main() {
             },
         )
         .expect("Cannot open Ferrum window");
+        #[cfg(feature = "benchmark")]
+        benchmark::watch(cx);
         cx.activate(true);
     });
 }
