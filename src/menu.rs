@@ -23,11 +23,18 @@ const FILE: Groups = &[
     &[Id::NewTab],
     &[Id::NewFile, Id::NewFolder],
     &[Id::Open, Id::Contents, Id::Preview, Id::QuickLook],
-    &[Id::Rename, Id::CopyTo, Id::MoveTo, Id::CopyPath, Id::Trash],
+    &[
+        Id::Rename,
+        Id::CopyTo,
+        Id::MoveTo,
+        Id::CopyPath,
+        Id::Pin,
+        Id::Trash,
+    ],
     &[Id::CloseTab],
 ];
 const VIEW: Groups = &[
-    &[Id::Split],
+    &[Id::Split, Id::Sidebar],
     &[Id::Filter, Id::Hidden, Id::Git, Id::Reload],
     &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
     &[Id::Larger, Id::Smaller, Id::NormalSize],
@@ -35,7 +42,7 @@ const VIEW: Groups = &[
     &[Id::Forget],
 ];
 const GO: Groups = &[
-    &[Id::GoTo],
+    &[Id::GoTo, Id::GoSidebar],
     &[Id::Back, Id::Forward, Id::Up, Id::Recover],
     &[Id::Search, Id::ShowResult, Id::Terminal],
 ];

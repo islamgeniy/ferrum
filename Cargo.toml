@@ -32,4 +32,4 @@ objc2 = "0.6"
 libc = "0.2"
 block2 = { version = "0.6", optional = true }
 rustix = { version = "1", features = ["fs"], optional = true }
-objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent"] }
+objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSTextField", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent", "NSWorkspace"] }

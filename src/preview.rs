@@ -187,7 +187,7 @@ impl Preview {
         let look = look(cx);
         let title = toolbar::fit(
             &self.title,
-            view.list_width(window) - px(120.),
+            view.width - px(120.),
             look.names(),
             FontWeight::SEMIBOLD,
             window,

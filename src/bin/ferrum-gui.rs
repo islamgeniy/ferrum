@@ -17,6 +17,8 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../arrange.rs"]
+mod arrange;
 #[path = "../bar.rs"]
 mod bar;
 #[path = "../columns.rs"]
@@ -65,6 +67,8 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../sidebar.rs"]
+mod sidebar;
 #[path = "../state.rs"]
 mod state;
 #[path = "../theme.rs"]
@@ -75,6 +79,8 @@ mod toolbar;
 use toolbar::button;
 #[path = "../trash_dialog.rs"]
 mod trash_dialog;
+#[path = "../volumes.rs"]
+mod volumes;
 #[path = "../work.rs"]
 mod work;
 #[path = "../workspace.rs"]
@@ -96,6 +102,10 @@ struct Explorer {
     going: Option<PathBuf>,
     history: History,
     split: bool,
+    /// The sidebar has the keys.
+    aside: bool,
+    /// How wide the pane is.
+    width: Pixels,
     /// Tabs in this pane.
     tabs: usize,
     browser: BackgroundBrowser,
@@ -206,6 +216,8 @@ impl Explorer {
             going: None,
             history: History::default(),
             split: false,
+            aside: false,
+            width: px(0.),
             tabs: 1,
             browser,
             initial,
@@ -337,6 +349,9 @@ impl Explorer {
     fn refresh_quietly(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             self.again = true;
+        } else if self.browser.current().is_none() {
+            // It could not be opened before. Its volume may be back.
+            self.act(Action::Refresh, cx);
         } else if self.browser.request("r").is_ok() {
             self.quiet = true;
             cx.notify();
@@ -717,7 +732,7 @@ impl Explorer {
         let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
         let name = toolbar::fit(
             &display(&entry.name),
-            self.list_width(window) - taken - look.wide(beside.columns.width()),
+            self.width - taken - look.wide(beside.columns.width()),
             look.names(),
             FontWeight::NORMAL,
             window,
@@ -805,11 +820,6 @@ impl Explorer {
             .children(beside.cells(entry, git, color2, active, look))
     }
 
-    /// The width of this pane's list.
-    fn list_width(&self, window: &Window) -> Pixels {
-        window.viewport_size().width / if self.split { 2. } else { 1. }
-    }
-
     /// Search, a preview or ⌘K covers the list, or a part of it.
     fn covered(&self) -> Option<Id> {
         if self.palette.is_some() {
@@ -839,18 +849,23 @@ impl Explorer {
     }
 
     /// Everything the bar may say about this tab.
-    fn facts(&self, window: &Window, cx: &App) -> bar::Facts {
+    fn facts(&self, cx: &App) -> bar::Facts {
         let folder = self.browser.current();
         let mut flags = Vec::new();
         if folder.is_some_and(Browser::hidden) {
             flags.push("Hidden files shown".to_owned());
         }
         flags.extend(self.git.as_ref().map(git_status::Snapshot::summary));
-        let narrow = self.list_width(window) < look(cx).wide(440.);
+        let narrow = self.width < look(cx).wide(440.);
         bar::Facts {
             closing: false,
             error: self.error.clone(),
             failure: self.work.read(cx).failure().cloned(),
+            sidebar: self.aside.then(|| {
+                let back = self.selected_entry().map(|entry| display(&entry.name));
+                let back = back.unwrap_or_else(|| "the list".into());
+                format!("↩ Open  ·  Esc Back to {back}")
+            }),
             cover: match (&self.preview, &self.search) {
                 (Some(preview), _) => Some(preview.info()),
                 (_, Some(search)) => search.status(),
@@ -905,7 +920,7 @@ impl Render for Explorer {
         let state = self.state(cx);
         let browser = self.browser.current();
         let hidden = browser.is_some_and(Browser::hidden);
-        let room = self.list_width(window) / look.wide(1.);
+        let room = self.width / look.wide(1.);
         let sorted = browser.map_or(Column::Name, |b| b.order().column);
         let columns = Columns::fit(room, self.git.is_some(), sorted);
         let marks = browser.map(|b| self.work.read(cx).marks(b.path()));
@@ -1006,7 +1021,9 @@ fn main() {
     #[cfg(feature = "benchmark")]
     benchmark::start();
     let chosen = start_folder(
-        std::env::args_os().nth(1).map(PathBuf::from),
+        std::env::args_os()
+            .nth(1)
+            .map(|path| std::path::absolute(&path).unwrap_or(path.into())),
         std::env::current_dir().ok(),
     );
     let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
@@ -1019,6 +1036,7 @@ fn main() {
             // A benchmark opens folders that are gone a moment later.
             let file = file.filter(|_| !cfg!(feature = "benchmark"));
             let problem = state::start(file, home.as_deref(), cx);
+            volumes::watch(cx);
             theme::set_step(state::get(cx).text, cx);
             let (width, height) = state::get(cx).window.unwrap_or((860., 570.));
             let screen = cx.primary_display().map(|display| display.bounds().size);

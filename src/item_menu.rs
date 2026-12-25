@@ -11,7 +11,7 @@ pub(super) const ITEM: Groups = &[
     &[Id::Open],
     &[Id::CopyTo, Id::MoveTo, Id::Rename],
     &[Id::Preview, Id::QuickLook, Id::Contents],
-    &[Id::CopyPath],
+    &[Id::CopyPath, Id::Pin],
     &[Id::Trash],
 ];
 
@@ -24,7 +24,7 @@ pub(super) const FOLDER: Groups = &[
         Id::Reload,
         Id::Terminal,
     ],
-    &[Id::Up, Id::Hidden, Id::Git],
+    &[Id::Up, Id::Pin, Id::Hidden, Id::Git],
 ];
 
 pub(super) struct ItemMenu {
@@ -224,7 +224,8 @@ mod tests {
             ids.retain(|&id| id != command.id);
             assert_eq!(ids.len() + 1, count, "{}", command.title);
         }
-        assert!(ids.is_empty(), "{ids:?}");
+        // This one also works without a selected item.
+        assert_eq!(ids, [Id::Pin]);
         assert!(FOLDER
             .concat()
             .iter()

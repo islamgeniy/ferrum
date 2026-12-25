@@ -231,7 +231,7 @@ impl Saved {
 static EMPTY: LazyLock<Saved> = LazyLock::new(Saved::default);
 
 #[derive(Default)]
-struct Memory {
+pub(super) struct Memory {
     saved: Saved,
     /// Where it is kept. None in tests, and if the old file is in the way.
     file: Option<PathBuf>,

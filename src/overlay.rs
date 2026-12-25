@@ -393,6 +393,8 @@ impl Explorer {
         div()
             .id(("overlay-area", cx.entity_id()))
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .occlude()
             .track_focus(&self.focus)

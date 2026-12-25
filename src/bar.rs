@@ -31,6 +31,8 @@ pub(super) struct Facts {
     pub(super) error: Option<String>,
     /// A change that did not work out, in any tab.
     pub(super) failure: Option<String>,
+    /// What keys do while the sidebar has them.
+    pub(super) sidebar: Option<String>,
     /// More about a search, or about a preview while it covers the list.
     pub(super) cover: Option<String>,
     pub(super) loading: bool,
@@ -87,6 +89,10 @@ impl Facts {
                 dismiss: true,
                 ..message(Tone::Error, failure)
             };
+        }
+        // An answer to a key press comes before the help.
+        if let (Some(help), None) = (self.sidebar, &self.notice) {
+            return message(Tone::Plain, help);
         }
         if let Some(cover) = self.cover {
             return message(Tone::Plain, cover);
@@ -185,6 +191,7 @@ mod tests {
             closing: true,
             error: Some("Copy failed".into()),
             failure: Some("photo did not reach Work".into()),
+            sidebar: None,
             cover: Some("3 found".into()),
             loading: true,
             listed: true,

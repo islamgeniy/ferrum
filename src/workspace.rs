@@ -10,7 +10,7 @@ use std::time::Duration;
 const HOLD: Duration = Duration::from_millis(350);
 
 // Retain each complete view, including its own scanner, focus and scroll handle.
-struct Pane<T> {
+pub(super) struct Pane<T> {
     tabs: Vec<T>,
     active: usize,
 }
@@ -22,7 +22,7 @@ impl<T> Pane<T> {
             active: 0,
         }
     }
-    fn current(&self) -> &T {
+    pub(super) fn current(&self) -> &T {
         &self.tabs[self.active]
     }
     fn add(&mut self, tab: T) {
@@ -46,12 +46,15 @@ impl<T> Pane<T> {
 }
 
 pub(super) struct Workspace {
-    panes: Vec<Pane<Entity<Explorer>>>,
-    active: usize,
-    split: bool,
+    pub(super) panes: Vec<Pane<Entity<Explorer>>>,
+    pub(super) active: usize,
+    pub(super) split: bool,
+    pub(super) sidebar: sidebar::Sidebar,
+    /// The volumes when tabs were told about them last.
+    volumes: Vec<volumes::Volume>,
     title: String,
     /// Shortcuts are on screen because ⌘ is held.
-    hints: bool,
+    pub(super) hints: bool,
     /// They have been seen, so the bar no longer mentions them.
     knows_hints: bool,
     hold: Option<Task<()>>,
@@ -85,6 +88,11 @@ impl Workspace {
         let work = cx.new(|_| work::Work::default());
         cx.observe(&work, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&work, window, Self::finished).detach();
+        // Changes that others make to the saved folders show up in the sidebar.
+        cx.observe_global::<state::Memory>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<volumes::Volumes>(Self::volumes_changed)
+            .detach();
         let mut panes = Vec::new();
         for pane in &layout.panes {
             let tabs = pane.folders.iter();
@@ -98,6 +106,8 @@ impl Workspace {
             panes,
             active: layout.active,
             split: layout.split,
+            sidebar: sidebar::Sidebar::new(cx),
+            volumes: volumes::get(cx).to_vec(),
             title: String::new(),
             hints: false,
             knows_hints: state::get(cx).hints,
@@ -111,6 +121,26 @@ impl Workspace {
         let tab = this.panes[this.active].current();
         tab.update(cx, |tab, _| tab.error = problem);
         this
+    }
+
+    /// A volume came or went. Tabs on it have to notice.
+    fn volumes_changed(&mut self, cx: &mut Context<Self>) {
+        let new = volumes::get(cx).to_vec();
+        let old = std::mem::replace(&mut self.volumes, new.clone());
+        let changed = old.iter().filter(|volume| !new.contains(volume));
+        let changed = changed.chain(new.iter().filter(|volume| !old.contains(volume)));
+        let changed: Vec<_> = changed.map(|volume| volume.path.clone()).collect();
+        for tab in self.all_tabs().cloned().collect::<Vec<_>>() {
+            let path = tab.read(cx).path().to_owned();
+            let affected = changed.iter().any(|volume| {
+                // Every path is on the startup volume, and that one stays.
+                volume.parent().is_some() && path.starts_with(volume)
+            });
+            if affected {
+                tab.update(cx, |tab, cx| tab.refresh_quietly(cx));
+            }
+        }
+        cx.notify();
     }
 
     /// Save which folders are open, so that the next launch goes on from here.
@@ -271,14 +301,16 @@ impl Workspace {
         gpui::canvas(|_, _, _| (), listen).absolute().size_0()
     }
 
-    fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
+        self.sidebar.focused = false;
         for pane in &self.panes {
             let (tab, tabs) = (pane.current(), pane.tabs.len());
             let view = tab.read(cx);
-            if (view.split, view.tabs) != (self.split, tabs) {
+            if (view.split, view.tabs, view.aside) != (self.split, tabs, false) {
                 tab.update(cx, |view, cx| {
                     view.split = self.split;
+                    view.aside = false;
                     view.tabs = tabs;
                     cx.notify()
                 });
@@ -349,6 +381,9 @@ impl Workspace {
             Id::CloseTab => self.close(side, self.panes[side].active, window, cx),
             Id::Split => self.toggle(window, cx),
             Id::SwitchPane => self.focus(1 - side, window, cx),
+            Id::Sidebar => self.toggle_sidebar(window, cx),
+            Id::GoSidebar if self.sidebar.focused => self.leave_sidebar(window, cx),
+            Id::GoSidebar => self.focus_sidebar(window, cx),
             Id::NextTab | Id::PreviousTab => {
                 self.panes[side].cycle(id == Id::PreviousTab);
                 self.focus(side, window, cx);
@@ -440,8 +475,27 @@ impl Workspace {
             let tab = self.panes[self.active].current().read(cx);
             let Some(command) = commands::for_key(key)
                 .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
-                .filter(|c| c.id != Id::SwitchPane || (self.split && !tab.has_overlay()))
+                .filter(|c| match c.id {
+                    // In the sidebar, Tab goes back to the list.
+                    Id::SwitchPane => self.split && !tab.has_overlay() && !self.sidebar.focused,
+                    Id::GoSidebar => !tab.has_overlay(),
+                    _ => true,
+                })
             else {
+                let number = key
+                    .key
+                    .parse()
+                    .ok()
+                    .filter(|number| (1..=9).contains(number));
+                let bare = gpui::Modifiers::command() == key.modifiers;
+                let free = tab.item_menu.is_none() && !tab.has_overlay() && !tab.busy;
+                if let Some(number) = number.filter(|_| bare && free) {
+                    if !menu::held(event) {
+                        self.open_pin(number, window, cx);
+                    }
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
                 return;
             };
             if command.id.repeats() || !menu::held(event) {
@@ -481,7 +535,7 @@ impl Workspace {
         } else {
             let max = if width < px(560.) { 3 } else { 5 };
             // What the buttons and the space between them leave.
-            let room = width - px(if width < px(600.) { 190. } else { 230. });
+            let room = width - px(if width < px(600.) { 220. } else { 260. });
             tab.update(cx, |view, cx| view.path_view(max, room, true, window, cx))
         };
         div()
@@ -494,6 +548,7 @@ impl Workspace {
             .bg(rgb(look.chrome))
             .border_b_1()
             .border_color(rgb(look.separator))
+            .child(button(Id::Sidebar, Face::Icon(Icon::Sidebar), false, cx))
             .child(button(Id::Back, Face::Icon(Icon::Back), false, cx))
             .child(button(Id::Forward, Face::Icon(Icon::Forward), false, cx))
             .child(middle)
@@ -610,7 +665,7 @@ impl Workspace {
     fn header(&self, side: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
         let focused = self.active == side;
-        let width = window.viewport_size().width / 2.;
+        let width = px(self.arrangement(window, cx).pane);
         let max = match width {
             w if w < px(270.) => 1,
             w if w < px(430.) => 2,
@@ -689,7 +744,7 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, w, cx| {
-                if this.active != side {
+                if this.active != side || this.sidebar.focused {
                     this.focus(side, w, cx);
                 }
             }))
@@ -714,7 +769,7 @@ impl Workspace {
         let show_hints = self.hints && !covered;
         let facts = bar::Facts {
             closing: self.closing,
-            ..view.facts(window, cx)
+            ..view.facts(cx)
         };
         let mut message = facts.message();
         let work = self.work.read(cx);
@@ -910,7 +965,23 @@ impl Render for Workspace {
         let top = px(above + look.row() + 6.);
         let tab = self.panes[self.active].current().clone();
         let overlay = tab.update(cx, |view, cx| view.overlay(top, window, cx));
-        let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden();
+        let arrangement = self.arrangement(window, cx);
+        for &side in &sides {
+            let tab = self.panes[side].current().clone();
+            tab.update(cx, |tab, _| tab.width = px(arrangement.pane));
+        }
+        let sidebar = self.sidebar_view(arrangement, cx);
+        let (docked, over) = match sidebar {
+            Some(view) if arrangement.docked => (Some(view), None),
+            view => (None, view),
+        };
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .children(docked);
         for side in sides {
             if side == 1 && self.split {
                 body = body.child(div().flex_none().w(px(1.)).h_full().bg(rgb(look.border)));
@@ -938,7 +1009,7 @@ impl Render for Workspace {
                 }
             }))
             .child(self.toolbar(window, cx))
-            .child(body.children(overlay))
+            .child(body.children(over).children(overlay))
             .child(self.bar(window, cx))
             .child(self.any_click(cx))
     }
