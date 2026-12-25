@@ -423,7 +423,7 @@ fn scrolled(old: Pixels, cursor: Pixels, width: Pixels, room: Pixels) -> Pixels 
 
 fn paint(
     field: &Entity<TextField>,
-    focus: &FocusHandle,
+    focus: Option<&FocusHandle>,
     hint: &'static str,
     look: Look,
     bounds: Bounds<Pixels>,
@@ -482,7 +482,9 @@ fn paint(
         scrolled(field.read(cx).scroll, x(cursor), line.width, room)
     };
 
-    window.handle_input(focus, ElementInputHandler::new(bounds, field.clone()), cx);
+    if let Some(focus) = focus {
+        window.handle_input(focus, ElementInputHandler::new(bounds, field.clone()), cx);
+    }
     let height = window.line_height();
     let origin = point(bounds.left() - scroll, bounds.center().y - height / 2.);
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -495,7 +497,7 @@ fn paint(
         let start = origin + point(if empty { px(2.) } else { px(0.) }, px(0.));
         // A glyph that cannot be drawn must not take the window down.
         let _ = line.paint(start, height, window, cx);
-        if selected.is_empty() && focus.is_focused(window) {
+        if selected.is_empty() && focus.is_some_and(|focus| focus.is_focused(window)) {
             window.paint_quad(fill(mark(x(cursor), CURSOR), rgb(look.accent)));
         }
     });
@@ -507,14 +509,16 @@ fn paint(
 }
 
 /// The field, as wide as there is room. `focus` belongs to the view around it.
+/// Only one field in a view can be `active` and get text.
 pub(super) fn view(
     field: &Entity<TextField>,
     focus: &FocusHandle,
+    active: bool,
     hint: &'static str,
     look: Look,
 ) -> impl IntoElement {
     let (press, drag, drawn) = (field.clone(), field.clone(), field.clone());
-    let focus = focus.clone();
+    let focus = active.then(|| focus.clone());
     div()
         .flex_1()
         .min_w_0()
@@ -528,7 +532,7 @@ pub(super) fn view(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
-                    self::paint(&drawn, &focus, hint, look, bounds, window, cx)
+                    self::paint(&drawn, focus.as_ref(), hint, look, bounds, window, cx)
                 },
             )
             .size_full(),

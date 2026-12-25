@@ -17,6 +17,7 @@ pub(super) const ITEM: Groups = &[
 
 pub(super) const FOLDER: Groups = &[
     &[
+        Id::Filter,
         Id::Search,
         Id::NewFile,
         Id::NewFolder,
@@ -85,18 +86,14 @@ impl Explorer {
     }
 
     pub(super) fn item_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
-        let empty = self
-            .browser
-            .current()
-            .is_none_or(|b| b.entries().is_empty());
-        if empty {
+        let Some(row) = self.row_of(self.selected) else {
             return;
-        }
+        };
         // Rows have a fixed height, so the selected one can be found from the
         // scroll position. It may be scrolled out of view.
         let list = self.scroll.0.borrow().base_handle.clone();
         let bounds = list.bounds();
-        let below = px(look(cx).row() * (self.selected + 1) as f32) + list.offset().y;
+        let below = px(look(cx).row() * (row + 1) as f32) + list.offset().y;
         let at = bounds.origin + point(px(40.), below.clamp(px(0.), bounds.size.height));
         self.open_item_menu(at, ITEM, cx);
         self.step_item_menu(true, cx);

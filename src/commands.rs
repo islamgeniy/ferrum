@@ -64,6 +64,7 @@ commands! {
     Contents    Item   "Show Package Contents"    ["cmd-shift-o"]          "app bundle"
     CopyPath    Item   "Copy Path"                ["cmd-alt-c"]            "clipboard location"
     Trash       Item   "Move to Trash…"           ["cmd-backspace"]        "delete remove"
+    Filter      Folder "Filter This Folder"       ["cmd-alt-f"]            "hide names narrow"
     Search      Folder "Search This Folder"       ["cmd-f"]                "find subfolders"
     NewFile     Folder "New File…"                ["cmd-n"]                "create"
     NewFolder   Folder "New Folder…"              ["cmd-shift-n"]          "create directory"
@@ -264,6 +265,7 @@ impl Id {
             Contents => format!("Show what is inside {item}"),
             CopyPath => format!("Put the path of {item} on the clipboard"),
             Trash => format!("Ask before moving {item} to the Trash"),
+            Filter => format!("Hide names in {folder} that do not match"),
             Search => format!("Search {folder} and its subfolders"),
             NewFile => format!("Ask for a name, then create a file in {folder}"),
             NewFolder => format!("Ask for a name, then create a folder in {folder}"),
@@ -382,8 +384,7 @@ impl Explorer {
         let folder = self.browser.current();
         let visit = |direction| self.history.folder(direction).map(folder_name);
         let work = self.work.read(cx);
-        let selected =
-            folder.and_then(|b| Some(b.path().join(&b.entries().get(self.selected)?.name)));
+        let selected = folder.and_then(|b| Some(b.path().join(&self.selected_entry()?.name)));
         let waits = |changes| work.wait_for(selected.as_deref()?, changes);
         State {
             copy_waits: waits(false),
@@ -394,8 +395,8 @@ impl Explorer {
             working: !work.idle(),
             folder: folder.map(|b| folder_name(b.path())),
             order: folder.map(Browser::order),
-            item: folder
-                .and_then(|b| b.entries().get(self.selected))
+            item: self
+                .selected_entry()
                 .map(|e| (display(&e.name), Kind::of(e))),
             parent: self.path().parent().map(folder_name),
             back: visit(Direction::Back),
@@ -451,6 +452,7 @@ impl Explorer {
             Id::Contents => self.act(Action::Contents, cx),
             Id::CopyPath => self.copy_path(cx),
             Id::Trash => self.edit(Edit::Trash, cx),
+            Id::Filter => self.open_filter(cx),
             Id::Search => self.start_search(cx),
             Id::NewFile => self.edit(Edit::File, cx),
             Id::NewFolder => self.edit(Edit::Folder, cx),
@@ -483,14 +485,10 @@ impl Explorer {
 
     /// Copy the real path. The name on screen may have unusual characters escaped.
     fn copy_path(&mut self, cx: &mut Context<Self>) {
-        let Some((folder, entry)) = self
-            .browser
-            .current()
-            .and_then(|b| Some((b.path(), b.entries().get(self.selected)?)))
-        else {
+        let Some(entry) = self.selected_entry() else {
             return;
         };
-        match folder.join(&entry.name).into_os_string().into_string() {
+        match self.path().join(&entry.name).into_os_string().into_string() {
             Ok(path) => {
                 self.notice = Some(format!("Copied the path of {}", display(&entry.name)));
                 cx.write_to_clipboard(ClipboardItem::new_string(path));

@@ -47,9 +47,8 @@ impl Explorer {
         let Some(folder) = self.browser.current() else {
             return;
         };
-        let Some(item) = folder
-            .entries()
-            .get(self.selected)
+        let Some(item) = self
+            .selected_entry()
             .filter(|e| e.kind.is_file() || e.kind.is_dir())
         else {
             self.error = Some("Select a file or folder for Quick Look.".into());

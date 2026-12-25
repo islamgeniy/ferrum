@@ -119,13 +119,7 @@ pub(super) struct Preview {
 
 impl Explorer {
     pub(super) fn can_preview(&self) -> bool {
-        !self.loading
-            && !self.busy
-            && self
-                .browser
-                .current()
-                .and_then(|b| b.entries().get(self.selected))
-                .is_some_and(|e| e.kind.is_file())
+        !self.loading && !self.busy && self.selected_entry().is_some_and(|e| e.kind.is_file())
     }
 
     pub(super) fn open_preview(&mut self, cx: &mut Context<Self>) {
@@ -133,7 +127,9 @@ impl Explorer {
             return;
         }
         let folder = self.browser.current().unwrap();
-        let entry = &folder.entries()[self.selected];
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
         let title = display(&entry.name);
         let path = folder.path().join(&entry.name);
         let id = folder.directory_id;

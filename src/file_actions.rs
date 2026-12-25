@@ -152,6 +152,7 @@ impl Explorer {
         let Some(selection) = self
             .browser
             .current()
+            .filter(|_| edit.creates() || self.selected_entry().is_some())
             .and_then(|b| Selection::capture(b, self.selected, edit))
         else {
             return;

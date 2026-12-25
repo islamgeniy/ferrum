@@ -19,6 +19,8 @@ pub(super) struct Position {
     /// Finds the selected item after it was renamed elsewhere.
     inode: Option<u64>,
     order: Order,
+    /// Only some rows were shown, so the scroll position means nothing now.
+    filtered: bool,
     index: usize,
     offset: Point<Pixels>,
 }
@@ -26,6 +28,10 @@ pub(super) struct Position {
 impl Position {
     pub(super) fn folder(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn filtered(self, filtered: bool) -> Self {
+        Self { filtered, ..self }
     }
 
     /// Whether this is the item that was selected.
@@ -60,7 +66,7 @@ impl Position {
             .or_else(|| self.same_item(current))
         {
             // In another order, the saved scroll position means nothing.
-            if self.order != current.order() {
+            if self.filtered || self.order != current.order() {
                 scroll.scroll_to_item(index, gpui::ScrollStrategy::Center);
             }
             return index;
@@ -119,6 +125,7 @@ impl History {
                 .map(|entry| entry.name.clone()),
             inode: current.entries().get(selected).map(|entry| entry.inode),
             order: current.order(),
+            filtered: false,
             index: selected,
             offset: scroll.0.borrow().base_handle.offset(),
         })

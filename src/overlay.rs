@@ -297,7 +297,13 @@ impl Explorer {
                     .h_full()
                     .text_size(px(15.))
                     .line_height(px(20.))
-                    .child(field::view(&parts.field, &self.focus, parts.hint, look)),
+                    .child(field::view(
+                        &parts.field,
+                        &self.focus,
+                        true,
+                        parts.hint,
+                        look,
+                    )),
             )
             .child(
                 div()

@@ -201,7 +201,8 @@ pub(super) fn fit(
 }
 
 /// A centered note where the list would be.
-pub(super) fn empty(title: &'static str, note: &'static str, look: Look) -> Div {
+pub(super) fn empty(title: impl Into<SharedString>, note: &'static str, look: Look) -> Div {
+    let title = title.into();
     div()
         .flex_1()
         .flex()

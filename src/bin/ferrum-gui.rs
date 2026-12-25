@@ -43,6 +43,8 @@ use icons::{icon, Icon};
 mod item_menu;
 #[path = "../menu.rs"]
 mod menu;
+#[path = "../narrow.rs"]
+mod narrow;
 #[path = "../open_app.rs"]
 mod open_app;
 #[path = "../overlay.rs"]
@@ -92,7 +94,10 @@ struct Explorer {
     wake: async_channel::Sender<()>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// An entry of the listing. Read it with `selected_entry`, which knows about
+    /// the filter.
     selected: usize,
+    narrow: narrow::Narrow,
     loading: bool,
     /// The folder is being read again after a change, without anybody asking.
     quiet: bool,
@@ -197,6 +202,7 @@ impl Explorer {
             focus,
             scroll: UniformListScrollHandle::new(),
             selected: 0,
+            narrow: narrow::Narrow::default(),
             loading: true,
             quiet: false,
             again: false,
@@ -218,7 +224,9 @@ impl Explorer {
 
     fn complete(&mut self, cx: &mut Context<Self>) {
         let previous_id = self.browser.current().map(|b| b.directory_id);
-        let position = History::capture(self.browser.current(), self.selected, &self.scroll);
+        let position = History::capture(self.browser.current(), self.selected, &self.scroll)
+            .map(|position| position.filtered(self.has_filter()));
+        let row = self.row_of(self.selected);
         let top = self.top_row(cx);
         let Some(result) = self.browser.poll() else {
             if self.browser.poll_details() {
@@ -228,7 +236,7 @@ impl Explorer {
         };
         self.browser.poll_details();
         if std::mem::take(&mut self.quiet) && !self.loading {
-            return self.settle(position, top, result, cx);
+            return self.settle(position, row, top, result, cx);
         }
         self.loading = false;
         self.slow = false;
@@ -255,15 +263,16 @@ impl Explorer {
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
                 self.git = None;
                 self.search = None;
-                let row = history::landing_row(position.as_ref(), reveal.as_deref(), current);
-                if let Some(index) = self.history.success(position, current, &self.scroll) {
-                    self.selected = index;
-                } else {
-                    self.selected = row;
-                    if !current.entries().is_empty() {
-                        self.scroll
-                            .scroll_to_item(self.selected, ScrollStrategy::Center);
-                    }
+                let same = position.as_ref().is_some_and(|p| p.folder() == folder);
+                let landing = history::landing_row(position.as_ref(), reveal.as_deref(), current);
+                let restored = self.history.success(position, current, &self.scroll);
+                self.selected = restored.unwrap_or(landing);
+                self.listing_changed(same, cx);
+                if same {
+                    self.keep_row(row);
+                }
+                if restored.is_none() {
+                    self.scroll_to_selected(ScrollStrategy::Center);
                 }
                 self.error = None;
                 if refresh_git {
@@ -282,8 +291,15 @@ impl Explorer {
     fn top_row(&self, cx: &App) -> Option<(usize, u64)> {
         let offset = self.scroll.0.borrow().base_handle.offset().y;
         let row = (-offset / px(look(cx).row())).floor().max(0.) as usize;
-        let entry = self.browser.current()?.entries().get(row)?;
-        Some((row, entry.inode))
+        let entry = self.entry_in(row);
+        Some((row, self.browser.current()?.entries().get(entry)?.inode))
+    }
+
+    /// If the filter hides what should be selected now, stay at the same row.
+    fn keep_row(&mut self, row: Option<usize>) {
+        if let (None, Some(last)) = (self.row_of(self.selected), self.row_count().checked_sub(1)) {
+            self.selected = self.entry_in(row.unwrap_or(0).min(last));
+        }
     }
 
     /// Read this folder again because a change ended. Nobody asked for it, so
@@ -302,22 +318,26 @@ impl Explorer {
     fn settle(
         &mut self,
         position: Option<history::Position>,
+        row: Option<usize>,
         top: Option<(usize, u64)>,
         result: io::Result<()>,
         cx: &mut Context<Self>,
     ) {
         // A folder that cannot be read is stale now, and the bar says so.
         if let (Ok(()), Some(current)) = (result, self.browser.current()) {
-            let entries = current.entries();
-            let row = history::landing_row(position.as_ref(), None, current);
-            let same = position.is_some_and(|p| p.is_on(entries.get(row)));
-            self.selected = row;
-            if !same {
-                self.item_menu = None;
+            let landing = history::landing_row(position.as_ref(), None, current);
+            self.selected = landing;
+            let menu = self.item_menu.take();
+            self.listing_changed(true, cx);
+            self.keep_row(row);
+            if position.is_some_and(|p| p.is_on(self.selected_entry())) {
+                self.item_menu = menu;
             }
             // Items above the first visible row may have come or gone.
             if let Some((old, inode)) = top {
-                if let Some(new) = entries.iter().position(|e| e.inode == inode) {
+                let entries = self.browser.current().map_or(&[][..], Browser::entries);
+                let new = entries.iter().position(|e| e.inode == inode);
+                if let Some(new) = new.and_then(|entry| self.row_of(entry)) {
                     let list = self.scroll.0.borrow().base_handle.clone();
                     let moved = px(look(cx).row()) * (new as f32 - old as f32);
                     let offset = list.offset();
@@ -355,9 +375,13 @@ impl Explorer {
             let mut names = entries.map(|e| Some(e.name.as_os_str()));
             names.position(|name| name == item.file_name())
         });
-        if let Some(row) = found {
-            self.selected = row;
-            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        if let Some(entry) = found {
+            self.selected = entry;
+            self.clear_letters(cx);
+            if self.row_of(entry).is_none() {
+                self.close_filter(cx);
+            }
+            self.scroll_to_selected(ScrollStrategy::Center);
             cx.notify();
         } else {
             self.act(Action::Refresh, cx);
@@ -404,10 +428,7 @@ impl Explorer {
     }
 
     fn package_selected(&self) -> bool {
-        self.browser
-            .current()
-            .and_then(|b| b.entries().get(self.selected))
-            .is_some_and(|e| e.package)
+        self.selected_entry().is_some_and(|e| e.package)
     }
 
     fn mutations_disabled(&self) -> bool {
@@ -415,7 +436,7 @@ impl Explorer {
     }
 
     fn navigate(&mut self, action: Action) -> io::Result<()> {
-        let Some(current) = self.browser.current() else {
+        if self.browser.current().is_none() {
             if self.loading {
                 return Ok(());
             }
@@ -441,7 +462,7 @@ impl Explorer {
             self.browser = open(path.clone(), self.wake.clone())?;
             self.initial = path;
             return Ok(());
-        };
+        }
         match action {
             Action::Recover => {
                 self.browser.recover_parent();
@@ -461,11 +482,7 @@ impl Explorer {
                         "Select a package first."
                     }));
                 }
-                if !current
-                    .entries()
-                    .get(self.selected)
-                    .is_some_and(|e| e.kind.is_dir())
-                {
+                if !self.selected_entry().is_some_and(|e| e.kind.is_dir()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "Select a folder to open it",
@@ -519,21 +536,25 @@ impl Explorer {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.key(event, window, cx);
-        if menu::owns(&event.keystroke) {
+        let used = self.key(event, window, cx);
+        if used {
+            window.prevent_default();
+        }
+        if used || menu::owns(&event.keystroke) {
             cx.stop_propagation();
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Handle a key for the list. False leaves it to the input system, which
+    /// writes into the filter, or to the menu bar.
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.item_menu.is_some() {
             self.item_menu_key(event, window, cx);
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if self.busy {
-            return;
+            // Nothing may reach the filter while a question is open.
+            return !event.keystroke.modifiers.platform;
         }
         let key = &event.keystroke;
         let held = menu::held(event);
@@ -543,61 +564,87 @@ impl Explorer {
             && (key.modifiers.control || key.modifiers.alt)
             && (covered || command.is_none())
         {
-            return; // Leave system shortcuts such as ⌃⌘F to the menu bar.
+            return false; // Leave system shortcuts such as ⌃⌘F to the menu bar.
         }
-        if self.preview.is_some() {
+        if covered {
             if !held && matches!(key.key.as_str(), "escape" | "space" | "enter") {
                 self.close_preview(window, cx);
             }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+            return true;
+        }
+        if self.composing(cx) {
+            return false;
+        }
+        let plain = !key.modifiers.modified();
+        if plain && key.key == "space" {
+            if let Some(used) = self.type_space(cx) {
+                return used;
+            }
         }
         if let Some(command) = command {
             // A held key must not enter a folder and then open what is inside.
             if !held || command.id.repeats() {
+                self.clear_letters(cx);
                 self.run(command.id, window, cx);
             }
-            window.prevent_default();
-            return;
+            return true;
         }
         if key.modifiers.platform {
-            return;
+            match key.key.as_str() {
+                "a" | "v" if self.has_filter() => {
+                    self.filter_key(key, cx);
+                }
+                "c" | "x" if !key.modifiers.shift => {
+                    self.notice = Some("Files are copied with ⌘D and moved with ⇧⌘M.".into());
+                    cx.notify();
+                }
+                _ => return false,
+            }
+            return true;
         }
         match key.key.as_str() {
             "enter" if key.modifiers.control => self.item_menu_from_keyboard(cx),
             "enter" | "right" if held => {}
             "enter" if self.can_preview() => self.run(Id::Preview, window, cx),
-            "enter" | "right" => self.act(Action::Enter, cx),
-            "backspace" | "left" => self.run(Id::Up, window, cx),
-            "up" | "down" => {
-                let Some(last) = self
-                    .browser
-                    .current()
-                    .and_then(|b| b.entries().len().checked_sub(1))
-                else {
-                    return;
-                };
-                let down = key.key == "down";
-                self.selected = if down {
-                    (self.selected + 1).min(last)
-                } else {
-                    self.selected.saturating_sub(1)
-                };
-                self.scroll.scroll_to_item(
-                    self.selected,
-                    if down {
-                        ScrollStrategy::Bottom
-                    } else {
-                        ScrollStrategy::Top
-                    },
-                );
-                self.error = None;
-                self.moved(cx);
-                cx.notify();
+            "enter" | "right" => {
+                self.clear_letters(cx);
+                self.act(Action::Enter, cx);
             }
-            _ => {}
+            "backspace" => {
+                // Holding it must not clear a word and then leave the folder.
+                if !self.erase(key, cx) && !held {
+                    self.run(Id::Up, window, cx);
+                }
+            }
+            "left" => self.run(Id::Up, window, cx),
+            "up" => self.move_by(-1, cx),
+            "down" => self.move_by(1, cx),
+            "pageup" => self.move_by(-self.page(cx), cx),
+            "pagedown" => self.move_by(self.page(cx), cx),
+            "home" => self.move_by(isize::MIN, cx),
+            "end" => self.move_by(isize::MAX, cx),
+            "escape" => self.dismiss(cx),
+            "delete" => {
+                self.filter_key(key, cx);
+            }
+            _ => {
+                let typed = !key.modifiers.control && !key.modifiers.function;
+                let text = key.key_char.as_ref().filter(|_| typed);
+                return text.is_some_and(|text| self.type_letter(text, cx));
+            }
         }
+        true
+    }
+
+    /// Escape takes back one thing at a time: letters, the filter, a message.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.clear_letters(cx) || self.close_filter(cx) {
+            return;
+        }
+        if self.error.take().is_some() | self.notice.take().is_some() {
+            return cx.notify();
+        }
+        self.work.update(cx, |work, cx| work.dismiss(cx));
     }
 
     /// Run a command when a button is clicked.
@@ -670,6 +717,7 @@ impl Explorer {
                     return;
                 }
                 if this.selected != index {
+                    this.clear_letters(cx);
                     this.moved(cx);
                 }
                 this.selected = index;
@@ -765,10 +813,11 @@ impl Explorer {
             stale: self.browser.stale(),
             notice: self.notice.clone(),
             count: folder.map_or(0, |b| b.entries().len()),
+            shown: self.filter_text(cx).map(|_| self.row_count()),
             flags,
-            item: folder
-                .filter(|_| narrow)
-                .and_then(|b| b.entries().get(self.selected))
+            item: self
+                .selected_entry()
+                .filter(|_| narrow && !self.has_filter())
                 .map(|e| {
                     let size = e.size.map(columns::bytes);
                     let date = e.modified.map(|time| Clock::now().say(time, false));
@@ -786,8 +835,7 @@ impl Explorer {
         list.set_offset(gpui::point(offset.x, offset.y * ratio));
         self.item_menu = None;
         // The next file action must not aim at a row that is out of view.
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Center);
+        self.scroll_to_selected(ScrollStrategy::Center);
         cx.notify();
     }
 }
@@ -797,7 +845,10 @@ impl Render for Explorer {
         if let Some(preview) = &self.preview {
             return preview.render(self, window, cx).into_any_element();
         }
-        let count = self.browser.current().map_or(0, |b| b.entries().len());
+        let count = self.row_count();
+        let filter = self.filter_text(cx);
+        let titled = count > 0 || self.has_filter();
+        let narrow = self.narrow_title(cx);
         #[cfg(feature = "benchmark")]
         if count > 0 && benchmark::frame(window, &self.scroll, count) {
             self.act(Action::Refresh, cx);
@@ -830,14 +881,22 @@ impl Render for Explorer {
                 let scopes = [Scope::Item, Scope::Folder];
                 commands::handle(d, &scopes, &state, cx, Self::run)
             })
+            .map(|d| self.filter_edits(d))
             .when_some(self.item_menu.as_ref(), |d, menu| {
                 d.child(self.item_menu_view(menu, &state, cx))
             })
             .bg(rgb(look.list))
             .text_color(rgb(look.text))
             .text_size(look.names())
+            .when(titled, |d| {
+                d.child(self.headers(columns, narrow, &state, cx))
+            })
             .when(count == 0 && !self.loading, |d| {
-                d.child(if browser.is_none() {
+                d.child(if let Some(text) = filter {
+                    let title = format!("No name contains “{text}”");
+                    let note = "Press Esc to clear the filter.";
+                    self.folder_menu(toolbar::empty(title, note, look), cx)
+                } else if browser.is_none() {
                     toolbar::empty("Folder unavailable", "", look).child(
                         div()
                             .flex()
@@ -859,7 +918,7 @@ impl Render for Explorer {
                 })
             })
             .when(count > 0, |d| {
-                d.child(self.headers(columns, &state, cx)).child(
+                d.child(
                     self.folder_menu(palette::rows(), cx).child(
                         uniform_list(
                             "files",
@@ -872,7 +931,11 @@ impl Render for Explorer {
                                 let focused = this.focus.is_focused(window) && !this.has_overlay();
                                 let entries = this.browser.current().unwrap().entries();
                                 range
-                                    .map(|i| this.row(i, &entries[i], focused, &beside, window, cx))
+                                    .filter_map(|row| {
+                                        let entry = this.entry_in(row);
+                                        let item = entries.get(entry)?;
+                                        Some(this.row(entry, item, focused, &beside, window, cx))
+                                    })
                                     .collect::<Vec<_>>()
                             }),
                         )

@@ -47,9 +47,7 @@ impl Explorer {
         !self.loading
             && !self.busy
             && self
-                .browser
-                .current()
-                .and_then(|b| b.entries().get(self.selected))
+                .selected_entry()
                 .is_some_and(|e| e.kind.is_file() || e.package)
     }
 
@@ -60,7 +58,7 @@ impl Explorer {
         let Some(folder) = self.browser.current() else {
             return;
         };
-        let Some(entry) = folder.entries().get(self.selected) else {
+        let Some(entry) = self.selected_entry() else {
             return;
         };
         if !self.can_open() {

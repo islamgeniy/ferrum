@@ -133,6 +133,8 @@ impl Explorer {
     pub(super) fn headers(
         &self,
         columns: Columns,
+        // Replaces the title of the first column.
+        narrow: Option<Div>,
         state: &State,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -179,11 +181,14 @@ impl Explorer {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(look.text2))
             .whitespace_nowrap()
-            .child(div().flex_1().min_w_0().h_full().flex().child(title(
-                Column::Name,
-                "Name",
-                Id::SortName,
-            )))
+            .child(match narrow {
+                Some(narrow) => narrow,
+                None => div().flex_1().min_w_0().h_full().flex().child(title(
+                    Column::Name,
+                    "Name",
+                    Id::SortName,
+                )),
+            })
             .when(columns.git, |d| {
                 d.child(cell(GIT).flex().items_center().child("Git"))
             })

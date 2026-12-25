@@ -135,8 +135,13 @@ impl Work {
         self.failure.as_ref()
     }
 
+    /// Take the most important message out of the bar.
     pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.failure = None;
+        if self.failure.take().is_none() {
+            if let Some(last) = &mut self.last {
+                last.seen = true;
+            }
+        }
         cx.notify();
     }
 

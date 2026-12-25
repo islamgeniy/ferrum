@@ -39,6 +39,8 @@ pub(super) struct Facts {
     pub(super) stale: bool,
     pub(super) notice: Option<String>,
     pub(super) count: usize,
+    /// How many of them a filter shows.
+    pub(super) shown: Option<usize>,
     /// Settings that change what is listed, such as hidden files.
     pub(super) flags: Vec<String>,
     /// The selected name with its size and date, when the pane is too narrow
@@ -115,9 +117,11 @@ impl Facts {
                 ..message(Tone::Plain, facts)
             };
         }
-        let parts: Vec<_> = std::iter::once(items(self.count))
-            .chain(self.flags)
-            .collect();
+        let count = match self.shown {
+            Some(shown) => format!("{} of {} shown", grouped(shown), grouped(self.count)),
+            None => items(self.count),
+        };
+        let parts: Vec<_> = std::iter::once(count).chain(self.flags).collect();
         message(Tone::Plain, parts.join("  ·  "))
     }
 }
@@ -185,6 +189,7 @@ mod tests {
             stale: true,
             notice: Some("Copied".into()),
             count: 2,
+            shown: None,
             flags: vec!["Hidden files shown".into()],
             item: Some(("notes.txt".into(), "12 KB".into())),
         };
@@ -220,6 +225,9 @@ mod tests {
         facts.item = None;
         facts.count = 1;
         assert_eq!(say(&facts).text, "1 item");
+        facts.count = 1_200;
+        facts.shown = Some(3);
+        assert_eq!(say(&facts).text, "3 of 1,200 shown");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::{borrow::Cow, ffi::OsString, fs, io, path::PathBuf};
 
 mod kinds;
+pub mod matching;
 pub mod order;
 pub mod packages;
 mod read;
