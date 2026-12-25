@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Operation {
     NewFile(PathBuf),
     NewFolder(PathBuf),
@@ -32,6 +32,24 @@ fn parent_id(path: &Path) -> io::Result<(u64, u64)> {
 }
 
 impl Operation {
+    /// The item this changes or copies. None if it creates one.
+    pub fn source(&self) -> Option<&Path> {
+        match self {
+            Self::NewFile(_) | Self::NewFolder(_) => None,
+            Self::Rename(from, _) | Self::Copy(from, _) | Self::Move(from, _) => Some(from),
+            Self::Trash(path) => Some(path),
+        }
+    }
+
+    /// Where an item will appear.
+    pub fn target(&self) -> Option<&Path> {
+        match self {
+            Self::NewFile(path) | Self::NewFolder(path) => Some(path),
+            Self::Rename(_, to) | Self::Copy(_, to) | Self::Move(_, to) => Some(to),
+            Self::Trash(_) => None,
+        }
+    }
+
     pub fn run(self) -> io::Result<()> {
         self.execute(|_, _| Ok(()))
     }

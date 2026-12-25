@@ -55,7 +55,7 @@ Each folder keeps its order until you quit Ferrum. A folder with more than about
 
 The first split opens the same folder in a new pane. Click a pane to focus it. The focused pane has a colored line above its path and a solid selection. It receives keyboard commands. Each tab keeps its own selection, scroll position, dotfile setting and history for this window. Press ⌘\ again to hide the other pane with its tabs intact. Tabs appear once a pane has two. Closing the last tab in one pane reveals the remaining pane. Closing the last tab in the window quits Ferrum.
 
-Back and Forward rescan the folder before restoring your place. A failed scan leaves you on the current listing so you can retry. If the selected name has disappeared, Ferrum selects the item at the saved row or the last remaining item. Use ⌘R to refresh another tab or pane after a file operation.
+Back and Forward rescan the folder before restoring your place. A failed scan leaves you on the current listing so you can retry. If the selected name has disappeared, Ferrum selects the item at the saved row or the last remaining item. Every tab that shows a folder is read again after Ferrum changes something in it. Use ⌘R after changes in other apps.
 
 ## Search the current folder
 
@@ -120,7 +120,11 @@ Select one item and use a shortcut, the right-click menu or ⌘K.
 | ⌘D / ⇧⌘M | Choose a destination folder for a copy / move |
 | ⌘Delete | Confirm sending the selection to the macOS Trash |
 
-Cancel the dialog or press Escape to leave the filesystem unchanged. After confirmation, wait for the operation to finish. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After an item is moved away or sent to Trash, the selection stays at the same row. A symlink is handled as a link. Trash has no permanent deletion fallback.
+Once you confirm a copy or move, you can go on working in any tab. The bar shows what is running and for how long, and then the result. A finished change never moves your selection, scrolls the list or closes a search. New items are marked **Arrived** or **New** in the date column until you move the selection there. Press ⌘J or **Show** to go to the last result. If its folder is not open, it opens in the other pane.
+
+Several changes can run at once, but never on the same item, on items inside it or on a folder around it. Such a command says what it is waiting for. An item that is still being copied does not appear in lists or in search. If you close the window or quit while something is running, Ferrum closes once it is done. A key press or click keeps it open, and so does a failure.
+
+Cancel the dialog or press Escape to leave the filesystem unchanged. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After an item is moved away or sent to Trash, the selection stays at the same row. A symlink is handled as a link. Trash has no permanent deletion fallback.
 
 The Trash question starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
 

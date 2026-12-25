@@ -83,6 +83,7 @@ commands! {
     Smaller     Window "Smaller Text"             ["cmd--"]                "zoom out size"
     NormalSize  Window "Default Text Size"        ["cmd-0"]                "zoom reset"
     Commands    Folder "Commands…"                ["cmd-k", "cmd-shift-p"] ""
+    ShowResult  Window "Show Last Result"         ["cmd-j"]                "copied moved created arrived"
     Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
     SwitchPane  Window "Switch Pane"              ["tab", "shift-tab"]     "other focus"
     NewTab      Window "New Tab"                  ["cmd-t"]                ""
@@ -136,9 +137,15 @@ pub(super) struct State {
     tabs: usize,
     /// Step of the text size. The default is 0.
     size: usize,
+    /// Why reading or changing the selected item has to wait.
+    copy_waits: Option<&'static str>,
+    change_waits: Option<&'static str>,
+    /// The last item that was created, copied or moved, and its folder.
+    result: Option<(String, String)>,
+    working: bool,
 }
 
-const BUSY: &str = "Another operation is still running";
+const BUSY: &str = "Answer the open question first";
 const LOADING: &str = "Folder is still loading";
 
 impl Id {
@@ -179,6 +186,9 @@ impl Id {
         match self {
             NewTab | Split => return None,
             SwitchPane => return (!state.split).then_some("Open two panes first"),
+            ShowResult if state.result.is_some() => return None,
+            ShowResult if state.working => return Some("It is not finished yet"),
+            ShowResult => return Some("Nothing was copied, moved or created yet"),
             NextTab | PreviousTab => return (state.tabs < 2).then_some("This pane has one tab"),
             Larger => return (state.size == theme::LARGEST).then_some("Text is at its largest"),
             Smaller | NormalSize => {
@@ -214,6 +224,8 @@ impl Id {
             return Some("Select an item");
         };
         match (self, kind) {
+            (CopyTo, _) if state.copy_waits.is_some() => state.copy_waits,
+            (MoveTo | Rename | Trash, _) if state.change_waits.is_some() => state.change_waits,
             (Open, Kind::Link) => Some("Links are not opened"),
             (Open, Kind::Other) => Some("Select a file, package or folder"),
             (Preview, kind) if kind != Kind::File => Some("Select a file"),
@@ -277,6 +289,10 @@ impl Id {
             Smaller => "Make text and rows smaller".into(),
             NormalSize => "Return to the default text size".into(),
             Commands => "List every command".into(),
+            ShowResult => match &state.result {
+                Some((name, folder)) => format!("Select {name} in {folder}"),
+                None => "Select the last result".into(),
+            },
             Split if state.split => "Show one pane".into(),
             Split => "Show a second pane beside this one".into(),
             SwitchPane => "Move the focus to the other pane".into(),
@@ -359,7 +375,17 @@ impl Explorer {
     pub(super) fn state(&self, cx: &App) -> State {
         let folder = self.browser.current();
         let visit = |direction| self.history.folder(direction).map(folder_name);
+        let work = self.work.read(cx);
+        let selected =
+            folder.and_then(|b| Some(b.path().join(&b.entries().get(self.selected)?.name)));
+        let waits = |changes| work.wait_for(selected.as_deref()?, changes);
         State {
+            copy_waits: waits(false),
+            change_waits: waits(true),
+            result: work
+                .last()
+                .map(|(last, _)| (last.name.clone(), last.place.clone())),
+            working: !work.idle(),
             folder: folder.map(|b| folder_name(b.path())),
             order: folder.map(Browser::order),
             item: folder
@@ -441,6 +467,7 @@ impl Explorer {
             | Id::CloseTab
             | Id::NextTab
             | Id::PreviousTab
+            | Id::ShowResult
             | Id::Larger
             | Id::Smaller
             | Id::NormalSize => unreachable!("the workspace runs window commands"),
@@ -506,6 +533,7 @@ mod tests {
             forward: Some("After".into()),
             split: true,
             tabs: 2,
+            result: Some(("copy".into(), "There".into())),
             ..State::default()
         }
     }
@@ -627,7 +655,15 @@ mod tests {
         // A running operation keeps its tab open and leaves other tabs usable.
         assert_eq!(
             available(&State { busy: true, ..base }),
-            [Larger, Split, SwitchPane, NewTab, NextTab, PreviousTab]
+            [
+                Larger,
+                ShowResult,
+                Split,
+                SwitchPane,
+                NewTab,
+                NextTab,
+                PreviousTab
+            ]
         );
     }
 
@@ -656,6 +692,34 @@ mod tests {
         ] {
             assert_eq!(id.refusal("Select an item"), words);
         }
+    }
+
+    #[test]
+    fn an_item_in_use_can_still_be_opened_but_not_changed() {
+        use Id::*;
+        let wait = Some("Wait for the copy to finish");
+        let copied = State {
+            change_waits: wait,
+            ..ready(Kind::File)
+        };
+        for id in [MoveTo, Rename, Trash] {
+            assert_eq!(id.blocked(&copied), wait);
+        }
+        for id in [Open, CopyTo, Preview, CopyPath, NewFile, NewFolder] {
+            assert_eq!(id.blocked(&copied), None);
+        }
+        let arriving = State {
+            copy_waits: wait,
+            ..copied
+        };
+        assert_eq!(CopyTo.blocked(&arriving), wait);
+        assert_eq!(ShowResult.says(&ready(Kind::File)), "Select copy in There");
+        let early = State {
+            result: None,
+            working: true,
+            ..ready(Kind::File)
+        };
+        assert_eq!(ShowResult.blocked(&early), Some("It is not finished yet"));
     }
 
     #[test]

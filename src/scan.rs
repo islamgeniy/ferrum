@@ -103,7 +103,8 @@ impl Missing {
 
     /// None if `go_on` said to stop, or if the folder is no longer the same.
     fn read(&self, mut go_on: impl FnMut() -> bool) -> io::Result<Option<Details>> {
-        let Some(items) = read::details(&self.path, shown(self.hidden), |_| go_on())? else {
+        let Some(items) = read::details(&self.path, shown(&self.path, self.hidden), |_| go_on())?
+        else {
             return Ok(None);
         };
         let folder = fs::symlink_metadata(&self.path)?;
@@ -122,6 +123,33 @@ impl Missing {
                 .map(|inode| found.get(inode).copied().unwrap_or_default())
                 .collect(),
         }))
+    }
+}
+
+/// Keep the sizes and dates on screen while a large folder is read again. Its
+/// details arrive soon after. The two listings differ in a few rows at most, or
+/// this gives up.
+fn keep_details(old: &Browser, new: &mut Browser) {
+    if new.detailed || old.directory_id != new.directory_id || old.order != new.order {
+        return;
+    }
+    let mut rows = old.entries.iter().peekable();
+    let mut missing = 0;
+    for entry in &mut new.entries {
+        let known = rows
+            .clone()
+            .take(8)
+            .position(|row| row.inode == entry.inode);
+        let Some(skip) = known else {
+            missing += 1;
+            if missing > 64 {
+                return;
+            }
+            continue;
+        };
+        if let Some(row) = rows.nth(skip) {
+            (entry.size, entry.modified) = (row.size, row.modified);
+        }
     }
 }
 
@@ -309,7 +337,10 @@ impl BackgroundBrowser {
     pub fn poll(&mut self) -> Option<io::Result<()>> {
         let (scan, result) = self.shared.0.lock().unwrap().completed.take()?;
         Some(match result {
-            Ok(browser) => {
+            Ok(mut browser) => {
+                if let Some(old) = &self.current {
+                    keep_details(old, &mut browser);
+                }
                 self.current = Some(browser);
                 self.scan = scan;
                 self.stale = false;

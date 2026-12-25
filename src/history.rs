@@ -24,6 +24,15 @@ pub(super) struct Position {
 }
 
 impl Position {
+    pub(super) fn folder(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether this is the item that was selected.
+    pub(super) fn is_on(&self, entry: Option<&ferrum::Entry>) -> bool {
+        entry.is_some_and(|entry| Some(entry.inode) == self.inode)
+    }
+
     fn selection_on(&self, path: &Path) -> Option<&OsStr> {
         super::selection_name(&self.path, path, self.selected.as_deref())
     }

@@ -2,7 +2,13 @@
 use std::io;
 
 pub(super) fn describe(action: &str, error: &io::Error) -> String {
+    // Error numbers help nobody who reads the bar.
+    let text = error.to_string();
+    let error_text = text.split(" (os error").next().unwrap_or(&text);
     let detail = match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            "There is not enough space. Free some space, or choose another place."
+        }
         io::ErrorKind::PermissionDenied => {
             "Access denied. Check the item’s permissions or macOS Privacy & Security, then retry."
         }
@@ -11,7 +17,7 @@ pub(super) fn describe(action: &str, error: &io::Error) -> String {
         }
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::NotConnected => {
             return format!(
-                "{action} · {error}. Check the path or reconnect the volume and retry."
+                "{action} · {error_text}. Check the path or reconnect the volume and retry."
             );
         }
         _ if matches!(
@@ -19,9 +25,9 @@ pub(super) fn describe(action: &str, error: &io::Error) -> String {
             Some(libc::ENODEV | libc::ENXIO | libc::ESTALE | libc::EIO)
         ) =>
         {
-            return format!("{action} · {error}. Check the volume connection and retry.");
+            return format!("{action} · {error_text}. Check the volume connection and retry.");
         }
-        _ => return format!("{action} · {error}"),
+        _ => return format!("{action} · {error_text}"),
     };
     format!("{action} · {detail}")
 }
@@ -117,5 +123,23 @@ mod tests {
     fn read_only_guidance_is_distinct_from_access_denied() {
         let error = io::Error::from_raw_os_error(libc::EROFS);
         assert!(describe("Copy", &error).contains("read-only"));
+    }
+
+    #[test]
+    fn messages_say_what_to_do_without_error_numbers() {
+        for code in [
+            libc::ENOSPC,
+            libc::EDQUOT,
+            libc::ENOENT,
+            libc::EIO,
+            libc::EACCES,
+            libc::EBUSY,
+        ] {
+            let text = describe("Copy", &io::Error::from_raw_os_error(code));
+            assert!(text.starts_with("Copy · "), "{text}");
+            assert!(!text.contains("os error"), "{text}");
+        }
+        let full = describe("Copy", &io::Error::from_raw_os_error(libc::ENOSPC));
+        assert!(full.contains("not enough space"), "{full}");
     }
 }

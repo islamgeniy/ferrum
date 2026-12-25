@@ -35,7 +35,7 @@ const VIEW: Groups = &[
 ];
 const GO: Groups = &[
     &[Id::Back, Id::Forward, Id::Up, Id::Recover],
-    &[Id::Search, Id::Terminal],
+    &[Id::Search, Id::ShowResult, Id::Terminal],
 ];
 const WINDOW: Groups = &[&[Id::SwitchPane, Id::NextTab, Id::PreviousTab]];
 
