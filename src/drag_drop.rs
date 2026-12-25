@@ -2,8 +2,8 @@ use super::{
     transfer::{Source, Transfer},
     *,
 };
-use gpui::{Div, ExternalPaths, Stateful};
-use std::{fs, os::unix::fs::MetadataExt};
+use gpui::{Div, ExternalPaths, Stateful, WeakEntity};
+use std::{cell::OnceCell, fs, os::unix::fs::MetadataExt, sync::Arc};
 
 type Id = (u64, u64);
 
@@ -15,10 +15,7 @@ struct Destination {
 
 impl Source {
     /// An item that another app gave us.
-    pub(super) fn external(paths: &[PathBuf]) -> io::Result<Self> {
-        let [path] = paths else {
-            return Err(io::Error::other("Drop one item at a time."));
-        };
+    fn external(path: &Path) -> io::Result<Self> {
         let name = path
             .file_name()
             .filter(|_| path.is_absolute())
@@ -28,7 +25,8 @@ impl Source {
         let path = parent.join(name);
         let item = fs::symlink_metadata(&path)?;
         if !(item.is_file() || item.is_dir() || item.is_symlink()) || item.dev() != meta.dev() {
-            return Err(io::Error::other("Unsupported drop source"));
+            let name = commands::folder_name(&path);
+            return Err(io::Error::other(format!("{name} cannot be copied")));
         }
         Ok(Self {
             path,
@@ -36,11 +34,40 @@ impl Source {
             inode: item.ino(),
         })
     }
+
+    /// All of them, or none.
+    pub(super) fn all_external(paths: &[PathBuf]) -> io::Result<Arc<[Self]>> {
+        if paths.is_empty() {
+            return Err(io::Error::other("There is nothing to copy"));
+        }
+        paths.iter().map(|path| Self::external(path)).collect()
+    }
 }
 
 enum Incoming {
-    Internal(Source),
+    Internal(Arc<[Source]>),
     External(Vec<PathBuf>),
+}
+
+/// What a drag from a row takes along.
+struct Dragged {
+    item: Source,
+    /// The list to take the whole selection from, if the row is part of it.
+    list: Option<WeakEntity<Explorer>>,
+    /// Filled when the drag begins, so that nothing can join it on the way.
+    all: OnceCell<Arc<[Source]>>,
+}
+
+impl Dragged {
+    fn all(&self, cx: &App) -> Arc<[Source]> {
+        let all = || {
+            let list = self.list.as_ref().and_then(|list| list.upgrade());
+            let all = list.map(|list| list.read(cx).sources());
+            let all = all.filter(|all| all.contains(&self.item));
+            all.map_or_else(|| [self.item.clone()].into(), Into::into)
+        };
+        self.all.get_or_init(all).clone()
+    }
 }
 
 struct DragLabel(String);
@@ -63,10 +90,11 @@ impl Render for DragLabel {
 fn target(element: Stateful<Div>, to: Destination, cx: &mut Context<Explorer>) -> Stateful<Div> {
     let folder = to.clone();
     element
-        .drag_over::<Source>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
+        .drag_over::<Dragged>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
         .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_2().border_color(rgb(look(cx).accent)))
-        .on_drop(cx.listener(move |this, source: &Source, _, cx| {
-            this.receive_drop(Incoming::Internal(source.clone()), folder.clone(), cx);
+        .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+            let sources = dragged.all(cx);
+            this.receive_drop(Incoming::Internal(sources), folder.clone(), cx);
         }))
         .on_drop(cx.listener(move |this, source: &ExternalPaths, _, cx| {
             this.receive_drop(Incoming::External(source.paths().to_vec()), to.clone(), cx);
@@ -109,21 +137,26 @@ impl Explorer {
         }
         let folder = self.browser.current().unwrap();
         let path = folder.path().join(&entry.name);
-        let source = Source {
-            path: path.clone(),
-            parent: folder.directory_id,
-            inode: entry.inode,
+        let dragged = Dragged {
+            item: Source {
+                path: path.clone(),
+                parent: folder.directory_id,
+                inode: entry.inode,
+            },
+            list: self.several.has(index).then(|| cx.weak_entity()),
+            all: OnceCell::new(),
         };
-        // A drag takes one item, so it must not start on one of several.
-        let element = element.when(!self.several.has(index), |d| {
-            d.on_drag(source, |item, _, _, cx| {
-                cx.new(|_| DragLabel(format!("Copy  {}", display(item.path.file_name().unwrap()))))
-            })
+        let element = element.on_drag(dragged, |dragged, _, _, cx| {
+            let name = match &dragged.all(cx)[..] {
+                [source] => source.name(),
+                sources => bar::items(sources.len()),
+            };
+            cx.new(|_| DragLabel(format!("Copy  {name}")))
         });
         if entry.package {
             // Consume a package-row drop so it cannot fall through to the pane.
             element
-                .on_drop(cx.listener(|this, _: &Source, _, cx| this.reject_package_drop(cx)))
+                .on_drop(cx.listener(|this, _: &Dragged, _, cx| this.reject_package_drop(cx)))
                 .on_drop(cx.listener(|this, _: &ExternalPaths, _, cx| this.reject_package_drop(cx)))
         } else if entry.kind.is_dir() {
             target(
@@ -158,25 +191,25 @@ impl Explorer {
         cx.notify();
         let folder = to.path.clone();
         let worker = cx.background_executor().spawn(async move {
-            let source = match incoming {
-                Incoming::Internal(source) => source,
-                Incoming::External(paths) => Source::external(&paths)?,
+            let sources = match incoming {
+                Incoming::Internal(sources) => sources,
+                Incoming::External(paths) => Source::all_external(&paths)?,
             };
             // Another folder may have taken its place since it was read.
             let meta = to.path.metadata()?;
             if (meta.dev(), meta.ino()) != to.id {
                 return Err(io::Error::other("The folder changed. Reload it first."));
             }
-            Ok(source)
+            Ok(sources)
         });
         cx.spawn(async move |view, cx| {
-            let source = worker.await;
+            let sources = worker.await;
             let _ = view.update(cx, |this, cx| {
                 this.busy = false;
-                match source {
-                    Ok(source) => {
+                match sources {
+                    Ok(sources) => {
                         let transfer = Transfer {
-                            sources: [source].into(),
+                            sources,
                             moves: false,
                         };
                         this.confirm(transfer, folder, String::new(), cx);
@@ -196,7 +229,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn a_dropped_item_keeps_its_identity() -> io::Result<()> {
+    fn dropped_items_keep_their_identities() -> io::Result<()> {
         let root = std::env::temp_dir()
             .canonicalize()?
             .join(format!("ferrum-drops-{}", std::process::id()));
@@ -205,7 +238,7 @@ mod tests {
         fs::write(&file, "original")?;
         symlink("source", root.join("shortcut"))?;
         symlink(&root, root.join("around"))?;
-        let one = |path: PathBuf| Source::external(&[path]);
+        let one = |path: PathBuf| Source::external(&path);
         let source = one(file.clone())?;
         assert_eq!(source.inode, file.metadata()?.ino());
         // The way there may have links. The item itself is never followed.
@@ -215,8 +248,11 @@ mod tests {
             link.inode,
             fs::symlink_metadata(root.join("shortcut"))?.ino()
         );
-        assert!(Source::external(&[file.clone(), root.clone()]).is_err());
-        assert!(Source::external(&[]).is_err());
+        // Several come together, in the order they were given, or not at all.
+        let all = Source::all_external(&[root.join("shortcut"), file.clone()])?;
+        assert_eq!(all[..], [link, source.clone()]);
+        assert!(Source::all_external(&[file.clone(), root.join("missing")]).is_err());
+        assert!(Source::all_external(&[]).is_err());
         assert!(one("relative".into()).is_err() && one("/".into()).is_err());
         fs::rename(&file, root.join("moved"))?;
         assert!(one(file.clone()).is_err());

@@ -35,7 +35,18 @@ impl Edit {
     }
 }
 
-/// Items with the identities they have now, in the folder on screen.
+impl Source {
+    /// An item with the identity it has in this listing.
+    fn listed(browser: &Browser, entry: &Entry) -> Self {
+        Self {
+            path: browser.path().join(&entry.name),
+            parent: browser.directory_id,
+            inode: entry.inode,
+        }
+    }
+}
+
+/// What a command on the items in a folder needs.
 struct Selection {
     directory: PathBuf,
     id: (u64, u64),
@@ -44,15 +55,10 @@ struct Selection {
 
 impl Selection {
     fn capture<'a>(browser: &Browser, items: impl Iterator<Item = &'a Entry>) -> Self {
-        let source = |entry: &Entry| Source {
-            path: browser.path().join(&entry.name),
-            parent: browser.directory_id,
-            inode: entry.inode,
-        };
         Self {
             directory: browser.path().into(),
             id: browser.directory_id,
-            sources: items.map(source).collect(),
+            sources: items.map(|entry| Source::listed(browser, entry)).collect(),
         }
     }
 
@@ -121,6 +127,13 @@ fn name_dialog(edit: Edit, initial: &str) -> io::Result<Option<String>> {
 }
 
 impl Explorer {
+    /// The selected items, with the identities they have in the listing.
+    pub(super) fn sources(&self) -> Vec<Source> {
+        let folder = self.browser.current();
+        let source = |entry| Some(Source::listed(folder?, entry));
+        self.selection().filter_map(source).collect()
+    }
+
     pub(super) fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         if self.mutations_disabled() {
             return;

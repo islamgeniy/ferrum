@@ -62,7 +62,7 @@ The bar says how many items are selected and how large the files among them are.
 
 An item that the filter hides leaves the selection and does not come back when the filter goes. Neither does one that was renamed, replaced or removed in the meantime, and no other item takes its place. Opening another folder starts with one item.
 
-Copy, Move and Trash act on all selected items. Rename, Open and the other commands for an item work on one at a time. With several selected they do nothing and say so, and a drag does not start on them.
+Copy, Move and Trash act on all selected items. Rename, Open and the other commands for an item work on one at a time. With several selected they do nothing and say so. A drag that starts on a selected row takes all of them along.
 
 ## Find a name in the list
 
@@ -171,7 +171,7 @@ The graphical browser labels macOS packages such as applications as Package. Sel
 
 ## Drag and drop
 
-Drag one file, link or folder from Finder or a Ferrum row onto a folder row, or onto the background of another pane. Ferrum then shows both paths. Press Return or choose Copy to keep the original, or Cancel to do nothing. An existing name blocks the copy. A dropped symlink stays a link. For moves, use ⇧⌘M. Dragging out to Finder and multi-item drops are unsupported.
+Drag files, links and folders from Finder or from Ferrum rows onto a folder row, or onto the background of another pane. A drag from a selected row takes the whole selection, and from another row only that item. Ferrum then shows both paths. Press Return or choose Copy to keep the original, or Cancel to do nothing. An existing name blocks the copy. A dropped symlink stays a link. For moves, use ⇧⌘M. Dragging out to Finder is unsupported.
 
 ## File actions on macOS
 
