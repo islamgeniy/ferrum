@@ -213,6 +213,16 @@ impl Work {
         }
     }
 
+    /// Why this change has to wait for another one, if it does.
+    pub(super) fn clash(&self, operation: &Operation) -> Option<String> {
+        let claim = Claim::of(operation);
+        let other = self.running.iter().find(|r| r.claim.conflicts(&claim))?;
+        Some(format!(
+            "{} is still being {}. Wait for it to finish.",
+            other.name, other.waiting_for
+        ))
+    }
+
     /// Start a change, unless another one is using the same items.
     pub(super) fn start(
         &mut self,
@@ -222,11 +232,8 @@ impl Work {
     ) -> Result<(), String> {
         let operation = &request.operation;
         let claim = Claim::of(operation);
-        if let Some(other) = self.running.iter().find(|r| r.claim.conflicts(&claim)) {
-            return Err(format!(
-                "{} is still being {}. Wait for it to finish.",
-                other.name, other.waiting_for
-            ));
+        if let Some(clash) = self.clash(operation) {
+            return Err(clash);
         }
         let (doing, _, waiting_for) = words(operation);
         let moves = matches!(operation, Operation::Copy(..) | Operation::Move(..));

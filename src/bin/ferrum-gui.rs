@@ -4,8 +4,9 @@ use ferrum::{
 };
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
-    EntityId, FocusHandle, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    ScrollStrategy, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    EntityId, EventEmitter, FocusHandle, FontWeight, Global, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, Pixels, ScrollStrategy, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions,
 };
 use std::{
     ffi::OsStr,
@@ -77,6 +78,8 @@ use theme::look;
 #[path = "../toolbar.rs"]
 mod toolbar;
 use toolbar::button;
+#[path = "../transfer.rs"]
+mod transfer;
 #[path = "../trash_dialog.rs"]
 mod trash_dialog;
 #[path = "../volumes.rs"]
@@ -98,6 +101,9 @@ struct Explorer {
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
     go: Option<go::Go>,
+    confirm: Option<transfer::Confirm>,
+    /// The folder in the other pane, if both are on screen.
+    beside: Option<PathBuf>,
     /// A folder that somebody asked for by name.
     going: Option<PathBuf>,
     history: History,
@@ -138,6 +144,14 @@ struct Explorer {
 struct Clicked(Option<(EntityId, u64)>);
 
 impl Global for Clicked {}
+
+/// What a tab asks of the window around it.
+enum Ask {
+    /// Give this tab the keys.
+    Focus,
+}
+
+impl EventEmitter<Ask> for Explorer {}
 
 fn open(path: PathBuf, wake: async_channel::Sender<()>) -> io::Result<BackgroundBrowser> {
     BackgroundBrowser::open_with_notify(path, move || {
@@ -213,6 +227,8 @@ impl Explorer {
             preview: None,
             search: None,
             go: None,
+            confirm: None,
+            beside: None,
             going: None,
             history: History::default(),
             split: false,
@@ -826,6 +842,10 @@ impl Explorer {
             Some(Id::Commands)
         } else if self.preview.is_some() {
             Some(Id::Preview)
+        } else if let Some(confirm) = &self.confirm {
+            Some(confirm.transfer.command())
+        } else if let Some(transfer) = self.choosing() {
+            Some(transfer.command())
         } else if self.go.is_some() {
             Some(Id::GoTo)
         } else {

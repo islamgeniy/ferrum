@@ -186,7 +186,22 @@ impl Workspace {
     ) -> Entity<Explorer> {
         let tab = cx.new(|cx| Explorer::new(path, work.clone(), window, cx));
         cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&tab, window, Self::asked).detach();
         tab
+    }
+
+    fn asked(
+        &mut self,
+        tab: &Entity<Explorer>,
+        ask: &Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = self.panes.iter().position(|pane| pane.current() == tab);
+        match (ask, side) {
+            (Ask::Focus, Some(side)) => self.focus(side, window, cx),
+            (Ask::Focus, None) => {}
+        }
     }
 
     fn all_tabs(&self) -> impl Iterator<Item = &Entity<Explorer>> {
@@ -968,7 +983,12 @@ impl Render for Workspace {
         let arrangement = self.arrangement(window, cx);
         for &side in &sides {
             let tab = self.panes[side].current().clone();
-            tab.update(cx, |tab, _| tab.width = px(arrangement.pane));
+            let other = self.panes.get(1 - side).filter(|_| self.split);
+            let beside = other.map(|pane| pane.current().read(cx).path().to_owned());
+            tab.update(cx, |tab, _| {
+                tab.width = px(arrangement.pane);
+                tab.beside = beside.filter(|beside| beside != tab.path());
+            });
         }
         let sidebar = self.sidebar_view(arrangement, cx);
         let (docked, over) = match sidebar {

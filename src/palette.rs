@@ -240,6 +240,7 @@ impl Palette {
             more: None,
             rows: 12,
             list,
+            frame: None,
         }
     }
 }

@@ -18,6 +18,8 @@ pub(super) struct Place {
     pub(super) nearest: bool,
     /// When it was opened last.
     pub(super) opened: Option<i64>,
+    /// Its volume is not mounted.
+    pub(super) offline: bool,
 }
 
 impl Place {
@@ -28,6 +30,7 @@ impl Place {
             section: section.into(),
             nearest: false,
             opened: None,
+            offline: false,
         }
     }
 }

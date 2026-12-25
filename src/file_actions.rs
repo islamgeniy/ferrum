@@ -1,10 +1,12 @@
-use super::{work::Request, *};
+use super::{
+    transfer::{Source, Transfer},
+    work::Request,
+    *,
+};
 use ferrum::operations::Operation;
-use gpui::PathPromptOptions;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
 use objc2_foundation::{NSSize, NSString};
-use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Edit {
@@ -55,8 +57,8 @@ impl Selection {
     }
 
     /// What to do once `target` is known. None if nobody confirmed it.
-    fn request(self, edit: Edit, target: Option<Target>) -> io::Result<Option<Request>> {
-        let Some(Target { path, folder }) = target else {
+    fn request(self, edit: Edit, target: Option<PathBuf>) -> io::Result<Option<Request>> {
+        let Some(path) = target else {
             return Ok(None);
         };
         let (source, inode) = match self.source {
@@ -75,45 +77,8 @@ impl Selection {
             operation,
             directory_id: self.id,
             inode,
-            destination_id: folder,
+            destination_id: None,
         }))
-    }
-}
-
-/// Where the item goes, with the identity of a folder that somebody picked.
-struct Target {
-    path: PathBuf,
-    folder: Option<(u64, u64)>,
-}
-
-impl Target {
-    fn here(path: PathBuf) -> Self {
-        Self { path, folder: None }
-    }
-}
-
-/// The place for a copy of `source` in `folder`. Refuses a name that is taken,
-/// before anything starts. Run this on a worker, since the folder may be slow.
-fn place_in(folder: &Path, source: &Path) -> io::Result<Target> {
-    let folder = folder.canonicalize()?;
-    let meta = folder.metadata()?;
-    if !meta.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
-    let path = folder.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    free(&path)?;
-    Ok(Target {
-        path,
-        folder: Some((meta.dev(), meta.ino())),
-    })
-}
-
-/// Fails if something with this name exists.
-pub(super) fn free(path: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
     }
 }
 
@@ -157,6 +122,17 @@ impl Explorer {
         else {
             return;
         };
+        if let (Edit::Copy | Edit::Move, Some((path, inode))) = (edit, &selection.source) {
+            let transfer = Transfer {
+                source: Source {
+                    path: path.clone(),
+                    parent: selection.id,
+                    inode: *inode,
+                },
+                moves: edit == Edit::Move,
+            };
+            return self.open_chooser(transfer, "", cx);
+        }
         self.busy = true;
         self.error = None;
         self.notice = None;
@@ -166,35 +142,14 @@ impl Explorer {
             .as_ref()
             .map(|(p, _)| p.clone())
             .unwrap_or_default();
-        let destination = matches!(edit, Edit::Copy | Edit::Move).then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some(edit.label().into()),
-            })
-        });
-        let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = async {
-                let target = if let Some(picker) = destination {
-                    let folder = picker
-                        .await
-                        .map_err(io::Error::other)?
-                        .map_err(|e| io::Error::other(e.to_string()))?
-                        .and_then(|paths| paths.into_iter().next());
-                    let Some(folder) = folder else {
-                        return Ok(None);
-                    };
-                    let place = executor.spawn(async move { place_in(&folder, &source) });
-                    Some(place.await?)
-                } else if edit == Edit::Trash {
+                let target = if edit == Edit::Trash {
                     let answer = trash_dialog::ask(&display(source.as_os_str()))?;
-                    (answer.recv().await == Ok(true)).then(|| Target::here(source))
+                    (answer.recv().await == Ok(true)).then_some(source)
                 } else {
                     let name = source.file_name().and_then(OsStr::to_str).unwrap_or("");
-                    name_dialog(edit, name)?
-                        .map(|name| Target::here(selection.directory.join(name)))
+                    name_dialog(edit, name)?.map(|name| selection.directory.join(name))
                 };
                 selection.request(edit, target)
             }
@@ -266,7 +221,7 @@ mod tests {
         let request = Selection::capture(&listing, 0, Edit::Rename).unwrap();
         fs::rename(&original, root.join("saved"))?;
         fs::write(&original, b"replacement")?;
-        let target = Some(Target::here(root.join("other")));
+        let target = Some(root.join("other"));
         let request = request.request(Edit::Rename, target)?.unwrap();
         assert!(request.run().is_err());
         assert_eq!(fs::read(&original)?, b"replacement");
@@ -287,7 +242,7 @@ mod tests {
                 .position(|e| e.name == name)
                 .unwrap_or(0);
             let request = Selection::capture(&listing, index, edit).unwrap();
-            let target = Target::here(root.join(destination));
+            let target = root.join(destination);
             request.request(edit, Some(target))?.unwrap().run()
         };
         apply(Edit::File, "", "sample")?;
@@ -301,34 +256,6 @@ mod tests {
         assert_eq!(fs::read(root.join("folder/new"))?, b"data");
         assert_eq!(fs::read(root.join("folder/moved"))?, b"data");
         assert!(!root.join("moved").exists());
-        fs::remove_dir_all(root)
-    }
-
-    #[test]
-    fn a_picked_folder_is_checked_before_and_after_the_wait() -> io::Result<()> {
-        let root = std::env::temp_dir()
-            .canonicalize()?
-            .join(format!("ferrum-picked-{}", std::process::id()));
-        fs::create_dir_all(root.join("target"))?;
-        let source = root.join("sample");
-        fs::write(&source, "data")?;
-        let picked = root.join("target");
-        assert_eq!(place_in(&picked, &source)?.path, picked.join("sample"));
-        fs::write(picked.join("sample"), "taken")?;
-        let taken = place_in(&picked, &source).err().unwrap();
-        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
-        fs::remove_file(picked.join("sample"))?;
-
-        // Another folder takes its place while the question is open.
-        let listing = Browser::open(root.clone())?;
-        let index = listing.entries().iter().position(|e| e.name == "sample");
-        let selection = Selection::capture(&listing, index.unwrap(), Edit::Copy).unwrap();
-        let target = place_in(&picked, &source)?;
-        fs::rename(&picked, root.join("moved away"))?;
-        fs::create_dir(&picked)?;
-        let request = selection.request(Edit::Copy, Some(target))?.unwrap();
-        assert!(request.run().is_err());
-        assert_eq!(fs::read_dir(&picked)?.count(), 0);
         fs::remove_dir_all(root)
     }
 }

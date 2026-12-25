@@ -89,6 +89,14 @@ pub(super) fn tool(id: Id, face: Face, on: bool, state: &State, look: Look) -> S
 
 /// A bordered text button, for the bar and other views.
 pub(super) fn button(id: &'static str, text: &'static str, look: Look) -> Stateful<Div> {
+    still_button(id, text, look).hover(|s| {
+        s.border_color(rgb(look.accent))
+            .text_color(rgb(look.accent))
+    })
+}
+
+/// The same button without an answer to the pointer.
+pub(super) fn still_button(id: &'static str, text: &'static str, look: Look) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -103,10 +111,6 @@ pub(super) fn button(id: &'static str, text: &'static str, look: Look) -> Statef
         .text_color(rgb(look.text))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .hover(|s| {
-            s.border_color(rgb(look.accent))
-                .text_color(rgb(look.accent))
-        })
         .child(text)
 }
 

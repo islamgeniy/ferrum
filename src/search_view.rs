@@ -485,6 +485,7 @@ impl Explorer {
             more: more.map(|_| "⌘O Open"),
             rows: 10,
             list,
+            frame: None,
         }
     }
 }

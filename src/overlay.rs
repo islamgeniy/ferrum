@@ -7,6 +7,8 @@ use gpui::{AnyElement, Div, Entity, Subscription};
 const EXTRA: f32 = 2.;
 const FIELD: f32 = 40.;
 const STRIP: f32 = 28.;
+const TITLE: f32 = 34.;
+const FOOTER: f32 = 44.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Word {
@@ -47,7 +49,7 @@ impl<A> Strip<A> {
         words.collect()
     }
 
-    fn render(
+    pub(super) fn render(
         &self,
         more: Option<&'static str>,
         width: Pixels,
@@ -121,6 +123,8 @@ pub(super) struct Parts<A> {
     /// Rows that fit without scrolling, if the window is tall enough.
     pub(super) rows: usize,
     pub(super) list: AnyElement,
+    /// What the text is for, above the field, and buttons below the list.
+    pub(super) frame: Option<(AnyElement, AnyElement)>,
 }
 
 pub(super) fn row_height(look: Look) -> Pixels {
@@ -137,6 +141,87 @@ fn list_height(rows: usize, row: f32, top: f32, window: f32) -> f32 {
     // Leave the bar at the bottom in view, and some space above it.
     let room = window - top - FIELD - STRIP - 28. - 10. - 2.;
     (rows as f32 * row + 8.).min(room).max(row + 8.)
+}
+
+/// The line above the first and the second step of a copy.
+pub(super) fn title(
+    words: &[Word],
+    step: &'static str,
+    width: Pixels,
+    look: Look,
+    window: &Window,
+) -> Div {
+    const SIZE: Pixels = px(13.);
+    let bold = FontWeight::SEMIBOLD;
+    let plain = words.iter().map(|word| match word {
+        Word::Plain(text) => toolbar::width(text, SIZE, bold, window),
+        Word::Name(_) => px(0.),
+    });
+    let room = width - px(130.) - plain.fold(px(0.), |a, b| a + b);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(TITLE))
+        .px(px(14.))
+        .bg(rgb(look.chrome))
+        .border_b_1()
+        .border_color(rgb(look.separator))
+        .text_size(SIZE)
+        .font_weight(bold)
+        .whitespace_nowrap()
+        .children(words.iter().map(|word| {
+            match word {
+                Word::Plain(text) => div().flex_none().child(text.clone()),
+                Word::Name(name) => div()
+                    .flex_none()
+                    .child(toolbar::fit(name, room, SIZE, bold, window)),
+            }
+        }))
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(look.text2))
+                .child(step),
+        )
+}
+
+/// The line with buttons at the end.
+pub(super) fn footer(look: Look) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h(px(FOOTER))
+        .px(px(10.))
+        .bg(rgb(look.chrome))
+        .border_t_1()
+        .border_color(rgb(look.separator))
+}
+
+/// The button that Return presses.
+pub(super) fn primary(
+    id: &'static str,
+    text: &'static str,
+    ready: bool,
+    look: Look,
+) -> gpui::Stateful<Div> {
+    let button = toolbar::still_button(id, text, look);
+    if ready {
+        button
+            .bg(rgb(look.sel))
+            .border_color(rgb(look.accent))
+            .text_color(rgb(look.sel_text))
+    } else {
+        button
+            .bg(rgb(look.off))
+            .border_color(rgb(look.off_border))
+            .text_color(rgb(look.text2))
+    }
 }
 
 /// A new field for `view`. `changed` runs when its text is different.
@@ -160,6 +245,10 @@ enum Kind {
     Commands,
     Search,
     Go,
+    /// The first step of a copy or a move.
+    Choose,
+    /// The second step. It has no text field.
+    Confirm,
 }
 
 impl Explorer {
@@ -167,6 +256,8 @@ impl Explorer {
         let open = [
             (self.palette.is_some(), Kind::Commands),
             (self.search.is_some(), Kind::Search),
+            (self.confirm.is_some(), Kind::Confirm),
+            (self.choosing().is_some(), Kind::Choose),
             (self.go.is_some(), Kind::Go),
         ];
         open.into_iter()
@@ -179,7 +270,8 @@ impl Explorer {
         match self.overlay_kind()? {
             Kind::Commands => self.palette.as_ref().map(|palette| &palette.field),
             Kind::Search => self.search.as_ref().map(|search| &search.field),
-            Kind::Go => self.go.as_ref().map(|go| &go.field),
+            Kind::Go | Kind::Choose => self.go.as_ref().map(|go| &go.field),
+            Kind::Confirm => None,
         }
     }
 
@@ -194,6 +286,7 @@ impl Explorer {
         }
         self.palette = None;
         self.go = None;
+        self.confirm = None;
         if self.search.take().is_some() {
             self.error = None;
         }
@@ -201,15 +294,19 @@ impl Explorer {
     }
 
     fn overlay_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.overlay_field().cloned() else {
-            return;
-        };
+        let field = self.overlay_field().cloned();
         let key = &event.keystroke;
         // While text is composed, these keys belong to the input system.
-        let composing = field.read(cx).composing();
+        let composing = field
+            .as_ref()
+            .is_some_and(|field| field.read(cx).composing());
+        // Another key before Return is released takes the first step back.
+        if let Some(go) = self.go.as_mut().filter(|_| !menu::held(event)) {
+            go.armed = false;
+        }
         let used = !self.busy
             && ((!composing && self.overlay_command(event, window, cx))
-                || field.update(cx, |field, cx| field.key(key, cx)));
+                || field.is_some_and(|field| field.update(cx, |field, cx| field.key(key, cx))));
         if used || menu::owns(key) || key.key == "tab" {
             window.prevent_default();
             cx.stop_propagation();
@@ -237,17 +334,27 @@ impl Explorer {
                 Kind::Commands => self.choose(window, cx),
                 Kind::Search => self.reveal_result(cx),
                 Kind::Go => self.accept_place(window, cx),
+                // Letting go of Return opens the second step. Holding it can
+                // never confirm what nobody has seen.
+                Kind::Choose => self.arm_place(cx),
+                Kind::Confirm => self.accept_transfer(cx),
             },
             "up" | "down" if plain => {
                 let down = key.key == "down";
                 match kind {
                     Kind::Commands => self.step_palette(down, cx),
                     Kind::Search => self.step_search(down, cx),
-                    Kind::Go => self.step_place(down, cx),
+                    Kind::Go | Kind::Choose => self.step_place(down, cx),
+                    Kind::Confirm => {}
                 }
             }
-            "tab" if plain && kind == Kind::Go => self.complete_place(cx),
+            "tab" if plain && matches!(kind, Kind::Go | Kind::Choose) => self.complete_place(cx),
             _ => match command {
+                Some(Id::CopyTo | Id::MoveTo) if kind == Kind::Confirm && !held => {
+                    self.choose_again(cx)
+                }
+                // Neither step turns into something else.
+                _ if matches!(kind, Kind::Choose | Kind::Confirm) => return false,
                 Some(id @ (Id::Search | Id::Commands | Id::GoTo)) if !held => {
                     self.switch_overlay(kind, id, window, cx)
                 }
@@ -256,6 +363,12 @@ impl Explorer {
             },
         }
         true
+    }
+
+    fn overlay_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "enter" && self.overlay_kind() == Some(Kind::Choose) {
+            self.review_armed(cx);
+        }
     }
 
     /// Go from one overlay to another. Search and Go to Folder share the words.
@@ -286,8 +399,13 @@ impl Explorer {
             let parts = palette.parts(self, cx);
             return Some(self.panel(parts, top, window, cx));
         }
+        if let Some(confirm) = &self.confirm {
+            let look = look(cx);
+            let parts = self.confirm_view(confirm, width(look, window), look, window, cx);
+            return Some(self.shell(parts, None, top, window, cx));
+        }
         if let Some(go) = &self.go {
-            let parts = self.go_parts(go, cx);
+            let parts = self.go_parts(go, window, cx);
             return Some(self.panel(parts, top, window, cx));
         }
         let search = self.search.as_ref()?;
@@ -310,13 +428,14 @@ impl Explorer {
             parts.strip
         };
         let look = look(cx);
-        let view = window.viewport_size();
         let width = width(look, window);
+        let (title, footer) = parts.frame.unzip();
+        let frame = if title.is_some() { TITLE + FOOTER } else { 0. };
         let height = list_height(
             parts.rows,
             look.row() + EXTRA,
-            f32::from(top) + TOOLBAR,
-            f32::from(view.height),
+            f32::from(top) + TOOLBAR + frame,
+            f32::from(window.viewport_size().height),
         );
         let field = div()
             .flex()
@@ -358,11 +477,47 @@ impl Explorer {
                 button("close-overlay", "Esc", look)
                     .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))),
             );
+        let list = div()
+            .flex()
+            .flex_col()
+            .h(px(height))
+            .px(px(6.))
+            .py_1()
+            .child(parts.list);
+        let strip = strip.render(parts.more, width, look, window);
+        let parts_of_panel = title
+            .into_iter()
+            .chain([
+                field.into_any_element(),
+                strip.into_any_element(),
+                list.into_any_element(),
+            ])
+            .chain(footer);
+        self.shell(
+            parts_of_panel.collect(),
+            Some(&parts.field),
+            top,
+            window,
+            cx,
+        )
+    }
+
+    /// The panel itself, and the area around it that keeps clicks from the lists.
+    fn shell(
+        &self,
+        parts: Vec<AnyElement>,
+        field: Option<&Entity<TextField>>,
+        top: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = look(cx);
+        let width = width(look, window);
         let panel = div()
             .id("overlay")
             .absolute()
             .top(top)
-            .left((view.width - width) / 2.)
+            .left((window.viewport_size().width - width) / 2.)
             .w(width)
             .occlude()
             .on_any_mouse_down(|_, _, cx| {
@@ -379,17 +534,7 @@ impl Explorer {
             .shadow_lg()
             .text_size(look.names())
             .text_color(rgb(look.text))
-            .child(field)
-            .child(strip.render(parts.more, width, look, window))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .h(px(height))
-                    .px(px(6.))
-                    .py_1()
-                    .child(parts.list),
-            );
+            .children(parts);
         div()
             .id(("overlay-area", cx.entity_id()))
             .absolute()
@@ -399,7 +544,8 @@ impl Explorer {
             .occlude()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::overlay_key))
-            .map(|d| field::edits(d, &parts.field))
+            .on_key_up(cx.listener(Self::overlay_key_up))
+            .when_some(field, field::edits)
             // A click beside it only closes it.
             .on_any_mouse_down(cx.listener(|this, _, _, cx| {
                 cx.set_global(Clicked(None));
