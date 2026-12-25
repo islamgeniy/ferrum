@@ -371,6 +371,9 @@ impl Explorer {
         if self.has_overlay() {
             return view;
         }
+        if let Some(name) = self.naming_field() {
+            return field::edits(view, name);
+        }
         let view = view
             .on_action(cx.listener(|this, _: &menu::SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &menu::Copy, _, cx| this.copy_files(cx)))
@@ -424,7 +427,7 @@ impl Explorer {
             Some(rows) if rows.is_empty() => none.into(),
             Some(rows) => format!("{} of {}", bar::grouped(rows.len()), bar::grouped(all)),
         };
-        let active = !self.has_overlay();
+        let active = !self.has_overlay() && self.naming.is_none();
         Some(
             line()
                 .child(icon(Icon::Filter, 12., look.accent))

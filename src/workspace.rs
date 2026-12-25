@@ -527,8 +527,8 @@ impl Workspace {
                 .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
                 .filter(|c| match c.id {
                     // In the sidebar, Tab goes back to the list.
-                    Id::SwitchPane => self.split && !tab.has_overlay() && !self.sidebar.focused,
-                    Id::GoSidebar => !tab.has_overlay(),
+                    Id::SwitchPane => self.split && !tab.typing() && !self.sidebar.focused,
+                    Id::GoSidebar => !tab.typing(),
                     _ => true,
                 })
             else {
@@ -538,7 +538,7 @@ impl Workspace {
                     .ok()
                     .filter(|number| (1..=9).contains(number));
                 let bare = gpui::Modifiers::command() == key.modifiers;
-                let free = tab.item_menu.is_none() && !tab.has_overlay() && !tab.busy;
+                let free = tab.item_menu.is_none() && !tab.typing() && !tab.busy;
                 if let Some(number) = number.filter(|_| bare && free) {
                     if !menu::held(event) {
                         self.open_pin(number, window, cx);

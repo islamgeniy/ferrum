@@ -53,6 +53,8 @@ use icons::{icon, Icon};
 mod item_menu;
 #[path = "../menu.rs"]
 mod menu;
+#[path = "../naming.rs"]
+mod naming;
 #[path = "../narrow.rs"]
 mod narrow;
 #[path = "../open_app.rs"]
@@ -140,6 +142,8 @@ struct Explorer {
     selected: usize,
     several: several::Several,
     narrow: narrow::Narrow,
+    /// A new name that is being typed.
+    naming: Option<naming::Naming>,
     loading: bool,
     /// The folder is being read again after a change, without anybody asking.
     quiet: bool,
@@ -230,6 +234,13 @@ impl Explorer {
             }
         })
         .detach();
+        cx.on_blur(&focus, window, |this, window, cx| {
+            // Another app in front changes nothing here.
+            if window.is_window_active() {
+                this.stop_naming(cx);
+            }
+        })
+        .detach();
         let (wake, events) = async_channel::bounded(1);
         let browser = open(initial.clone(), wake.clone()).expect("Cannot start the scan worker");
         cx.spawn(async move |view, cx| {
@@ -268,6 +279,7 @@ impl Explorer {
             selected: 0,
             several: several::Several::default(),
             narrow: narrow::Narrow::default(),
+            naming: None,
             loading: true,
             quiet: false,
             again: false,
@@ -309,6 +321,7 @@ impl Explorer {
         self._slow_timer = None;
         // The menu was opened for a row that may have moved.
         self.item_menu = None;
+        self.stop_naming(cx);
         let reveal = self.reveal.take();
         let going = self.going.take();
         match result {
@@ -423,6 +436,7 @@ impl Explorer {
             let menu = self.item_menu.take();
             self.listing_changed(true, cx);
             self.keep_row(row);
+            self.keep_naming(cx);
             // The menu is about these items, so it goes with the first of them.
             let same = self.several.count() == count;
             if same && position.is_some_and(|p| p.is_on(self.selected_entry())) {
@@ -465,6 +479,7 @@ impl Explorer {
     /// Select an item in the folder on screen.
     fn show(&mut self, item: &Path, cx: &mut Context<Self>) {
         self.close_overlay(cx);
+        self.stop_naming(cx);
         let found = self.browser.current().and_then(|folder| {
             let entries = folder.entries().iter();
             let mut names = entries.map(|e| Some(e.name.as_os_str()));
@@ -662,6 +677,9 @@ impl Explorer {
             // Nothing may reach the filter while a question is open.
             return !event.keystroke.modifiers.platform;
         }
+        if self.naming.is_some() {
+            return self.naming_key(event, cx);
+        }
         let key = &event.keystroke;
         let held = menu::held(event);
         let command = commands::for_key(key);
@@ -785,7 +803,9 @@ impl Explorer {
         let cursor = self.selected == index;
         let marked = several && cursor && focused;
         let width = self.list_width(cx);
-        let name = columns::name_cell(entry, width, beside.columns, active, look, window);
+        let name = self.name_field(entry, active, look, cx).unwrap_or_else(|| {
+            columns::name_cell(entry, width, beside.columns, active, look, window)
+        });
         let git = self
             .git
             .as_ref()
@@ -914,7 +934,13 @@ impl Explorer {
                 };
                 format!("↩ Open  ·  ⌥↩ {beside}  ·  Esc Back to {back}")
             }),
-            cover: self.search.as_ref().and_then(|search| search.status()),
+            cover: match &self.search {
+                Some(search) => search.status(),
+                None => self
+                    .naming
+                    .as_ref()
+                    .map(|_| "↩ Rename  ·  Esc Keep the old name".into()),
+            },
             loading: self.slow || (self.loading && folder.is_none()),
             listed: folder.is_some(),
             stale: self.browser.stale(),

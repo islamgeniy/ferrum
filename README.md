@@ -22,7 +22,7 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑, ↓, Page Up, Page Down, Home and End to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all.
+The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all. In the list, Copy, Paste and Select All are about files.
 
 ## The window
 
@@ -180,7 +180,7 @@ Select one or more items and use a shortcut, the right-click menu or ⌘K.
 | Shortcut | Action |
 | --- | --- |
 | ⌘N / ⇧⌘N | Create a file / folder in the current directory |
-| ⌘Return | Rename the selected item in place |
+| ⌘Return | Rename the selected item in its row |
 | ⌘D / ⇧⌘M | Copy / move to another folder, in two steps |
 | ⌘C / ⌘V | Put files on the clipboard / paste them into this folder |
 | ⌘Delete | Confirm sending the selection to the macOS Trash |
@@ -190,6 +190,8 @@ A copy or move first asks for the folder. The list starts with the folder in the
 The second step shows both full paths and checks whether the name is free. Press Return to start, or ⌘D to choose another folder. Holding Return in the first step never starts anything, and neither does a double-click. The destination is checked again when you confirm. With several items it shows the folders, the names and the size. One name that is taken blocks all of them, and the message says which. If the other pane is still loading or its folder is unavailable, the command says so instead.
 
 Once you confirm a copy or move, you can go on working in any tab. The bar shows what is running and for how long, and then the result. A finished change never moves your selection, scrolls the list or closes a search. New items are marked **Arrived** or **New** in the date column until you move the selection there. Press ⌘J or **Show** to go to the last result. If its folder is not open, it opens in the other pane.
+
+⌘Return turns the name into a text field in its row, with the part before the extension selected. Return renames the item. Escape or a click elsewhere keeps the old name. If the name is taken or not possible, the field stays open and the bar says why. While you type, all keys belong to the field. If the item is renamed, replaced or removed in the meantime, the field closes and nothing is renamed.
 
 ⌘C puts the selected items on the clipboard, where Finder can paste them too. ⌘V pastes files that were copied in Ferrum, Finder or another app. It shows the second step of a copy first, so nothing is written before you confirm. If the clipboard has text and a filter is open, ⌘V puts the text into the filter. Files are not cut. Use ⇧⌘M to move them.
 
@@ -227,7 +229,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The preview and Follow show items with `src/preview.rs`. A selection of several items is in `src/several.rs`. The rules for the width of panes, the preview and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The preview and Follow show items with `src/preview.rs`. A selection of several items is in `src/several.rs`, files on the clipboard in `src/clipboard.rs` and renaming in the list in `src/naming.rs`. The rules for the width of panes, the preview and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

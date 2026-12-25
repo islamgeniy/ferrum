@@ -12,7 +12,6 @@ use objc2_foundation::{NSSize, NSString};
 pub(super) enum Edit {
     File,
     Folder,
-    Rename,
     Copy,
     Move,
     Trash,
@@ -23,7 +22,6 @@ impl Edit {
         match self {
             Self::File => "New file",
             Self::Folder => "New folder",
-            Self::Rename => "Rename",
             Self::Copy => "Copy to…",
             Self::Move => "Move to…",
             Self::Trash => "Trash",
@@ -37,7 +35,7 @@ impl Edit {
 
 impl Source {
     /// An item with the identity it has in this listing.
-    fn listed(browser: &Browser, entry: &Entry) -> Self {
+    pub(super) fn listed(browser: &Browser, entry: &Entry) -> Self {
         Self {
             path: browser.path().join(&entry.name),
             parent: browser.directory_id,
@@ -62,28 +60,21 @@ impl Selection {
         }
     }
 
-    /// Create or rename an item. `target` is None if nobody confirmed it.
-    fn name(self, edit: Edit, target: Option<PathBuf>) -> io::Result<Option<Request>> {
-        let Some(path) = target else {
-            return Ok(None);
-        };
-        let source = self.sources.into_iter().next();
-        let inode = source.as_ref().map(|source| source.inode);
-        let source = source.map(|source| source.path);
-        let source = source.ok_or_else(|| io::Error::other("Select an item first"));
+    /// Create an item with this name. None if nobody confirmed it.
+    fn create(self, edit: Edit, name: Option<String>) -> Option<Request> {
+        let path = self.directory.join(name?);
         let operation = match edit {
-            Edit::File => Operation::NewFile(path),
             Edit::Folder => Operation::NewFolder(path),
-            _ => Operation::Rename(source?, path),
+            _ => Operation::NewFile(path),
         };
-        Ok(Some(Request {
+        Some(Request {
             steps: vec![Step {
                 operation,
                 directory_id: self.id,
-                inode,
+                inode: None,
             }],
             destination_id: None,
-        }))
+        })
     }
 
     fn trash(self) -> Request {
@@ -99,22 +90,18 @@ impl Selection {
     }
 }
 
-fn name_dialog(edit: Edit, initial: &str) -> io::Result<Option<String>> {
+fn name_dialog(edit: Edit) -> io::Result<Option<String>> {
     let mtm = MainThreadMarker::new().expect("AppKit dialog on the main thread");
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(edit.label()));
     alert.setInformativeText(&NSString::from_str(
         "Enter a single name. Existing items will never be replaced.",
     ));
-    let field = NSTextField::textFieldWithString(&NSString::from_str(initial), mtm);
+    let field = NSTextField::textFieldWithString(&NSString::new(), mtm);
     field.setFrameSize(NSSize::new(320., 26.));
     alert.setAccessoryView(Some(&field));
     alert.window().setInitialFirstResponder(Some(&field));
-    alert.addButtonWithTitle(&NSString::from_str(if edit == Edit::Rename {
-        "Rename"
-    } else {
-        "Create"
-    }));
+    alert.addButtonWithTitle(&NSString::from_str("Create"));
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     if alert.runModal() != NSAlertFirstButtonReturn {
         return Ok(None);
@@ -144,9 +131,8 @@ impl Explorer {
         let items = self.selection().filter(|_| !edit.creates());
         let selection = Selection::capture(folder, items);
         match (edit, selection.sources.len()) {
-            (Edit::File | Edit::Folder, _) | (Edit::Rename, 1) => {}
-            // One name for several items makes no sense.
-            (Edit::Rename, _) | (_, 0) => return,
+            (Edit::File | Edit::Folder, _) => {}
+            (_, 0) => return,
             (Edit::Copy | Edit::Move, _) => {
                 let transfer = Transfer {
                     sources: selection.sources.into(),
@@ -168,11 +154,7 @@ impl Explorer {
                     let yes = answer.recv().await == Ok(true);
                     return Ok(yes.then(|| selection.trash()));
                 }
-                let source = selection.sources.first();
-                let name = source.and_then(|source| source.path.file_name()?.to_str());
-                let name = name_dialog(edit, name.unwrap_or(""))?;
-                let target = name.map(|name| selection.directory.join(name));
-                selection.name(edit, target)
+                Ok(selection.create(edit, name_dialog(edit)?))
             }
             .await;
             let _ = view.update(cx, |this, cx| this.answered(edit.label(), result, cx));
@@ -240,20 +222,16 @@ mod tests {
         let original = root.join("sample");
         fs::write(&original, b"original")?;
         let listing = Browser::open(root.clone())?;
-        for edit in [Edit::File, Edit::Folder, Edit::Rename] {
-            assert!(capture(&listing, &["sample"]).name(edit, None)?.is_none());
+        for edit in [Edit::File, Edit::Folder] {
+            assert!(capture(&listing, &[]).create(edit, None).is_none());
             assert_eq!(fs::read(&original)?, b"original");
             assert_eq!(fs::read_dir(&root)?.count(), 1);
         }
-        let rename = capture(&listing, &["sample"]);
         let trash = capture(&listing, &["sample"]).trash();
         fs::rename(&original, root.join("saved"))?;
         fs::write(&original, b"replacement")?;
-        let target = Some(root.join("other"));
-        assert!(!run(rename.name(Edit::Rename, target)?.unwrap()));
         assert!(!run(trash));
         assert_eq!(fs::read(&original)?, b"replacement");
-        assert!(!root.join("other").exists());
         fs::remove_dir_all(root)
     }
 
@@ -278,24 +256,25 @@ mod tests {
     }
 
     #[test]
-    fn actions_use_the_captured_folder_and_native_entry() -> io::Result<()> {
+    fn new_items_go_into_the_folder_that_was_on_screen() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!("ferrum-confirm-{}", std::process::id()));
         fs::create_dir(&root)?;
         let root = root.canonicalize()?;
-        let apply = |edit, name: &str, target: &str| -> io::Result<bool> {
-            let listing = Browser::open(root.clone())?;
-            let names: &[&str] = if name.is_empty() { &[] } else { &[name] };
-            let request = capture(&listing, names).name(edit, Some(root.join(target)))?;
-            Ok(run(request.unwrap()))
+        let listing = Browser::open(root.clone())?;
+        let create = |edit, name: &str| {
+            let request = capture(&listing, &[]).create(edit, Some(name.into()));
+            run(request.unwrap())
         };
-        assert!(apply(Edit::File, "", "sample")?);
-        assert!(apply(Edit::Folder, "", "folder")?);
-        fs::write(root.join("sample"), "data")?;
-        assert!(apply(Edit::Rename, "sample", "new")?);
-        assert!(!apply(Edit::Rename, "new", "folder")?);
-        assert!(!apply(Edit::Rename, "new", "folder/new")?);
-        assert_eq!(fs::read(root.join("new"))?, b"data");
-        assert!(apply(Edit::Rename, "", "new").is_err());
+        assert!(create(Edit::File, "sample") && create(Edit::Folder, "folder"));
+        assert!(root.join("sample").is_file() && root.join("folder").is_dir());
+        // The names are taken now.
+        assert!(!create(Edit::File, "folder") && !create(Edit::Folder, "sample"));
+        // Another folder took its place.
+        fs::rename(&root, root.with_extension("saved"))?;
+        fs::create_dir(&root)?;
+        assert!(!create(Edit::File, "late"));
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        fs::remove_dir_all(root.with_extension("saved"))?;
         fs::remove_dir_all(root)
     }
 }

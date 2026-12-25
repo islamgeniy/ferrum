@@ -59,7 +59,7 @@ commands! {
     OpenBeside  Item   "Open in Other Pane"       ["alt-enter"]            "second beside split"
     CopyTo      Item   "Copy to…"                 ["cmd-d"]                "duplicate"
     MoveTo      Item   "Move to…"                 ["cmd-shift-m"]          ""
-    Rename      Item   "Rename…"                  ["cmd-enter"]            "name"
+    Rename      Item   "Rename"                   ["cmd-enter"]            "name"
     Preview     Item   "Preview"                  ["space"]                "view"
     QuickLook   Item   "Quick Look"               ["cmd-y"]                ""
     Contents    Item   "Show Package Contents"    ["cmd-shift-o"]          "app bundle"
@@ -313,7 +313,7 @@ impl Id {
             OpenBeside => format!("Open {item} in the other pane. The focus stays here"),
             CopyTo => format!("Choose a folder for a copy of {all}"),
             MoveTo => format!("Choose a folder to move {all} to"),
-            Rename => format!("Ask for a new name for {item}"),
+            Rename => format!("Type a new name for {item} in its row"),
             Preview if state.previewing => "Close the preview".into(),
             Preview => format!("Preview {item}, and what you select next"),
             QuickLook => format!("Show {item} in Quick Look"),
@@ -520,6 +520,9 @@ impl Explorer {
     /// Run a command from the menu bar, ⌘K, a key, a right-click menu or a button.
     pub(super) fn run(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item_menu(cx);
+        if id != Id::Rename {
+            self.stop_naming(cx);
+        }
         if let Some(reason) = id.blocked(&self.state(cx)) {
             return self.refuse(id, reason, cx);
         }
@@ -535,7 +538,7 @@ impl Explorer {
             Id::OpenBeside => self.open_beside(cx),
             Id::CopyTo => self.edit(Edit::Copy, cx),
             Id::MoveTo => self.edit(Edit::Move, cx),
-            Id::Rename => self.edit(Edit::Rename, cx),
+            Id::Rename => self.start_naming(cx),
             Id::Preview => self.toggle_preview(cx),
             Id::QuickLook => self.quick_look(cx),
             Id::Contents => self.act(Action::Contents, cx),

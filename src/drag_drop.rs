@@ -193,6 +193,7 @@ impl Explorer {
         cx.emit(Ask::Focus);
         cx.activate(true);
         self.close_overlay(cx);
+        self.stop_naming(cx);
         self.busy = true;
         self.error = None;
         self.notice = None;

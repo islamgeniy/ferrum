@@ -246,6 +246,14 @@ impl TextField {
         self.changed(cx);
     }
 
+    /// Select a part of the text, with the cursor at its end.
+    pub(super) fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.line.marked = None;
+        self.line.selected = range;
+        self.line.reversed = false;
+        self.changed(cx);
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.line.marked = None;
         self.line.select_all();
@@ -499,7 +507,7 @@ fn paint(
         let mark = |from, width| Bounds::new(origin + point(from, px(0.)), size(width, height));
         if !selected.is_empty() {
             let (from, to) = (x(selected.start), x(selected.end));
-            window.paint_quad(fill(mark(from, to - from), rgb(look.tint)));
+            window.paint_quad(fill(mark(from, to - from), rgb(look.mark)));
         }
         // Keep the hint clear of the cursor.
         let start = origin + point(if empty { px(2.) } else { px(0.) }, px(0.));

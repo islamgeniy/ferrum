@@ -127,6 +127,9 @@ impl Beside {
     }
 }
 
+const GAP: Pixels = px(7.);
+const AFTER_NAME: Pixels = px(12.);
+
 /// The icon and the name of an item, in a list that is `width` wide. A long name
 /// loses its middle.
 pub(super) fn name_cell(
@@ -137,13 +140,16 @@ pub(super) fn name_cell(
     look: Look,
     window: &Window,
 ) -> Div {
-    const GAP: Pixels = px(7.);
-    const AFTER_NAME: Pixels = px(12.);
     // Everything beside the name: margins, padding, borders and columns.
     let taken = px(6. * 2. + 8. * 2. + look.icon()) + GAP + AFTER_NAME + px(1.);
     let room = width - taken - look.wide(columns.width());
     let name = display(&entry.name);
     let name = toolbar::fit(&name, room, look.names(), FontWeight::NORMAL, window);
+    icon_and(entry, active, look, name)
+}
+
+/// The icon of an item, and its name or something in place of it.
+pub(super) fn icon_and(entry: &Entry, active: bool, look: Look, name: impl IntoElement) -> Div {
     let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
     let color = if active {
         look.sel_text
