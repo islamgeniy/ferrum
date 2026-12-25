@@ -1,21 +1,12 @@
-//! The macOS menu bar. Items replay their shortcut through the window's own key
-//! handlers, so menus and keys share the same checks.
-use super::workspace::Workspace;
-use gpui::{actions, Action, App, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction};
+//! The macOS menu bar, built from the command table.
+use super::{
+    commands::{self, Id},
+    workspace::Workspace,
+};
+use gpui::{actions, App, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventType};
 use objc2_foundation::NSString;
-
-/// A tab or window command. Available in every view.
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = ferrum, no_json)]
-pub(super) struct WindowKey(&'static str);
-
-/// A folder command. The listing handles it, so it is dimmed in search,
-/// previews and the command palette, and while a file operation runs.
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = ferrum, no_json)]
-pub(super) struct FolderKey(&'static str);
 
 actions!(
     ferrum,
@@ -24,82 +15,32 @@ actions!(
 
 // No view uses this context. Bindings in it only supply the shortcut shown in a
 // menu. The key itself still reaches the key handlers first.
-const MENU_ONLY: Option<&str> = Some("MenuOnly");
+const MENU_ONLY: &str = "MenuOnly";
 
-const RENAME: &str = "Rename…";
-const TRASH: &str = "Move to Trash";
+type Groups = &'static [&'static [Id]];
 
-const WINDOW: [(&str, &str); 3] = [
-    ("New Tab", "cmd-t"),
-    ("Close Tab", "cmd-w"),
-    ("Toggle Split View", "cmd-\\"),
+const FILE: Groups = &[
+    &[Id::NewTab],
+    &[Id::NewFile, Id::NewFolder],
+    &[Id::Open, Id::Contents, Id::Preview, Id::QuickLook],
+    &[Id::Rename, Id::CopyTo, Id::MoveTo, Id::CopyPath, Id::Trash],
+    &[Id::CloseTab],
 ];
-
-const CREATE: [(&str, &str); 2] = [("New File", "cmd-n"), ("New Folder", "cmd-shift-n")];
-
-const OPEN: [(&str, &str); 3] = [
-    ("Open", "cmd-o"),
-    ("Show Package Contents", "cmd-shift-o"),
-    ("Quick Look", "cmd-y"),
+const VIEW: Groups = &[
+    &[Id::Split],
+    &[Id::Hidden, Id::Git, Id::Reload],
+    &[Id::Commands],
 ];
-
-const CHANGE: [(&str, &str); 4] = [
-    (RENAME, "cmd-enter"),
-    ("Copy to…", "cmd-d"),
-    ("Move to…", "cmd-shift-m"),
-    (TRASH, "cmd-backspace"),
+const GO: Groups = &[
+    &[Id::Back, Id::Forward, Id::Up, Id::Recover],
+    &[Id::Search, Id::Terminal],
 ];
-
-const VIEW: [(&str, &str); 4] = [
-    ("Toggle Hidden Files", "cmd-."),
-    ("Toggle Git Status", "cmd-g"),
-    ("Reload Folder", "cmd-r"),
-    ("Commands…", "cmd-k"),
-];
-
-const GO: [(&str, &str); 5] = [
-    ("Back", "cmd-["),
-    ("Forward", "cmd-]"),
-    ("Enclosing Folder", "cmd-up"),
-    ("Nearest Available Parent", "cmd-shift-up"),
-    ("Search This Folder", "cmd-f"),
-];
-
-fn folder_items() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [&CREATE[..], &OPEN, &CHANGE, &VIEW, &GO]
-        .into_iter()
-        .flatten()
-        .copied()
-}
-
-fn event(keys: &str) -> KeyDownEvent {
-    KeyDownEvent {
-        keystroke: Keystroke::parse(keys).expect("menu shortcuts are valid"),
-        is_held: false,
-    }
-}
-
-impl WindowKey {
-    pub(super) fn event(&self) -> KeyDownEvent {
-        event(self.0)
-    }
-}
-
-impl FolderKey {
-    pub(super) fn event(&self) -> KeyDownEvent {
-        event(self.0)
-    }
-}
+const WINDOW: Groups = &[&[Id::SwitchPane, Id::NextTab, Id::PreviousTab]];
 
 /// Whether a menu item has this shortcut. macOS offers a key the window did not
 /// handle to the menu bar, which would then run the same command again.
 pub(super) fn owns(key: &Keystroke) -> bool {
-    key.modifiers.platform
-        && WINDOW
-            .into_iter()
-            .chain(folder_items())
-            .map(|(_, keys)| event(keys).keystroke)
-            .any(|own| own.key == key.key && own.modifiers == key.modifiers)
+    key.modifiers.platform && commands::for_key(key).is_some()
 }
 
 /// GPUI has no menu symbol for Return and shows Backspace as Forward Delete.
@@ -114,19 +55,20 @@ fn correct_shortcuts(mtm: MainThreadMarker) {
     let Some(file) = file() else {
         return;
     };
-    for (name, key) in [(RENAME, "\r"), (TRASH, "\u{8}")] {
-        if let Some(item) = file.itemWithTitle(&NSString::from_str(name)) {
+    for (id, key) in [(Id::Rename, "\r"), (Id::Trash, "\u{8}")] {
+        if let Some(item) = file.itemWithTitle(&NSString::from_str(id.command().title)) {
             item.setKeyEquivalent(&NSString::from_str(key));
         }
     }
 }
 
-/// Whether the current key press is an automatic repeat. GPUI loses this for ⌘
-/// keys, which macOS first offers to the text input system.
-pub(super) fn repeating() -> bool {
-    MainThreadMarker::new()
-        .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
-        .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
+/// Whether this key press is an automatic repeat. GPUI loses this for ⌘ keys,
+/// which macOS first offers to the text input system, so ask AppKit too.
+pub(super) fn held(event: &KeyDownEvent) -> bool {
+    event.is_held
+        || MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+            .is_some_and(|event| event.r#type() == NSEventType::KeyDown && event.isARepeat())
 }
 
 pub(super) fn install(cx: &mut App) {
@@ -149,33 +91,38 @@ pub(super) fn install(cx: &mut App) {
         })
     });
 
-    cx.bind_keys(
-        WINDOW
-            .map(|(_, keys)| KeyBinding::new(keys, WindowKey(keys), MENU_ONLY))
-            .into_iter()
-            .chain(
-                folder_items()
-                    .filter(|(name, _)| *name != RENAME)
-                    .map(|(_, keys)| KeyBinding::new(keys, FolderKey(keys), MENU_ONLY)),
-            ),
-    );
+    // Bare keys such as Space stay out of the menu bar, where they would also
+    // act while someone types in a dialog. Return is added below.
+    cx.bind_keys(commands::ALL.iter().filter_map(|command| {
+        let key = command.keys.first()?;
+        (commands::parse(key).modifiers.platform && command.id != Id::Rename)
+            .then(|| command.id.binding(key, MENU_ONLY))
+    }));
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-q", Quit, MENU_ONLY),
+        KeyBinding::new("cmd-q", Quit, Some(MENU_ONLY)),
         // The search field handles its own editing keys. These serve dialogs.
-        KeyBinding::new("cmd-x", Cut, MENU_ONLY),
-        KeyBinding::new("cmd-c", Copy, MENU_ONLY),
-        KeyBinding::new("cmd-v", Paste, MENU_ONLY),
-        KeyBinding::new("cmd-a", SelectAll, MENU_ONLY),
+        KeyBinding::new("cmd-x", Cut, Some(MENU_ONLY)),
+        KeyBinding::new("cmd-c", Copy, Some(MENU_ONLY)),
+        KeyBinding::new("cmd-v", Paste, Some(MENU_ONLY)),
+        KeyBinding::new("cmd-a", SelectAll, Some(MENU_ONLY)),
     ]);
 
-    let window = |i: usize| MenuItem::action(WINDOW[i].0, WindowKey(WINDOW[i].1));
-    let folder = |items: &[(&'static str, &'static str)]| -> Vec<MenuItem> {
-        items
+    let table = |groups: Groups| -> Vec<Vec<MenuItem>> {
+        groups
             .iter()
-            .map(|&(name, keys)| MenuItem::action(name, FolderKey(keys)))
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|id| MenuItem::Action {
+                        name: id.command().title.into(),
+                        action: id.action(),
+                        os_action: None,
+                    })
+                    .collect()
+            })
             .collect()
     };
     let menu = |name: &'static str, groups: Vec<Vec<MenuItem>>| {
@@ -204,16 +151,7 @@ pub(super) fn install(cx: &mut App) {
                 vec![MenuItem::action("Quit Ferrum", Quit)],
             ],
         ),
-        menu(
-            "File",
-            vec![
-                vec![window(0)],
-                folder(&CREATE),
-                folder(&OPEN),
-                folder(&CHANGE),
-                vec![window(1)],
-            ],
-        ),
+        menu("File", table(FILE)),
         menu(
             "Edit",
             vec![vec![
@@ -223,15 +161,16 @@ pub(super) fn install(cx: &mut App) {
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             ]],
         ),
-        menu("View", vec![vec![window(2)], folder(&VIEW)]),
-        menu("Go", vec![folder(&GO)]),
-        menu(
-            "Window",
-            vec![vec![
+        menu("View", table(VIEW)),
+        menu("Go", table(GO)),
+        menu("Window", {
+            let mut groups = vec![vec![
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
-            ]],
-        ),
+            ]];
+            groups.extend(table(WINDOW));
+            groups
+        }),
     ]);
     if let Some(mtm) = MainThreadMarker::new() {
         correct_shortcuts(mtm);
@@ -243,18 +182,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn owned_shortcuts_are_unique_and_leave_system_keys_alone() {
-        let keys: Vec<_> = WINDOW
-            .into_iter()
-            .chain(folder_items())
-            .map(|(_, keys)| event(keys).keystroke)
-            .collect();
-        for (i, key) in keys.iter().enumerate() {
-            assert!(owns(key), "{key:?}");
-            assert!(!keys[..i].contains(key), "{key:?}");
+    fn the_menu_bar_lists_every_command_once() {
+        let ids = [FILE, VIEW, GO, WINDOW].map(<[_]>::concat).concat();
+        for command in commands::ALL {
+            let count = ids.iter().filter(|&&id| id == command.id).count();
+            assert_eq!(count, 1, "{}", command.title);
         }
-        for other in ["cmd-h", "cmd-m", "cmd-v", "cmd-a", "cmd-`", "o", "enter"] {
-            assert!(!owns(&event(other).keystroke), "{other}");
+    }
+
+    #[test]
+    fn owned_shortcuts_leave_system_keys_alone() {
+        for own in [
+            "cmd-o",
+            "cmd-alt-c",
+            "cmd-backspace",
+            "cmd-shift-p",
+            "cmd-t",
+        ] {
+            assert!(owns(&commands::parse(own)), "{own}");
+        }
+        for other in [
+            "cmd-h", "cmd-m", "cmd-v", "cmd-a", "cmd-`", "space", "tab", "o",
+        ] {
+            assert!(!owns(&commands::parse(other)), "{other}");
         }
     }
 }

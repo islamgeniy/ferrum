@@ -1,8 +1,8 @@
 use ferrum::{BackgroundBrowser, Browser, Entry};
 use gpui::{
     div, prelude::*, px, rgb, size, uniform_list, App, Application, Bounds, ClickEvent, Context,
-    FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ScrollStrategy,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use std::{
     ffi::OsStr,
@@ -14,6 +14,9 @@ use std::{
 #[path = "../benchmark.rs"]
 mod benchmark;
 
+#[path = "../commands.rs"]
+mod commands;
+use commands::{Id, Scope};
 #[path = "../drag_drop.rs"]
 mod drag_drop;
 #[path = "../file_actions.rs"]
@@ -23,6 +26,8 @@ use file_actions::Edit;
 mod git_status;
 #[path = "../history.rs"]
 mod history;
+#[path = "../item_menu.rs"]
+mod item_menu;
 #[path = "../menu.rs"]
 mod menu;
 #[path = "../open_app.rs"]
@@ -50,14 +55,20 @@ const MUTED: u32 = 0x53596c;
 const INDIGO: u32 = 0x4147bf;
 const DANGER: u32 = 0xa92f34;
 
+/// Row height in points.
+const ROW: f32 = 34.;
+
 struct Explorer {
     quick_look_active: bool,
     git: Option<git_status::Snapshot>,
     palette: Option<palette::Palette>,
+    item_menu: Option<item_menu::ItemMenu>,
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
     history: History,
     split: bool,
+    /// Tabs in this pane.
+    tabs: usize,
     browser: BackgroundBrowser,
     initial: PathBuf,
     wake: async_channel::Sender<()>,
@@ -115,6 +126,12 @@ impl Explorer {
             .detach();
         let focus = cx.focus_handle();
         focus.focus(window);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.close_item_menu(cx);
+            }
+        })
+        .detach();
         let (wake, events) = async_channel::bounded(1);
         let browser = open(initial.clone(), wake.clone()).expect("Cannot start the scan worker");
         cx.spawn(async move |view, cx| {
@@ -129,10 +146,12 @@ impl Explorer {
             quick_look_active: false,
             git: None,
             palette: None,
+            item_menu: None,
             preview: None,
             search: None,
             history: History::default(),
             split: false,
+            tabs: 1,
             browser,
             initial,
             wake,
@@ -160,6 +179,8 @@ impl Explorer {
             return;
         };
         self.loading = false;
+        // The menu was opened for a row that may have moved.
+        self.item_menu = None;
         let reveal = self.reveal.take();
         match result {
             Err(error) => {
@@ -292,15 +313,27 @@ impl Explorer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item_menu.is_some() {
+            self.item_menu_key(event, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.busy {
             return;
         }
         let key = &event.keystroke;
-        if key.modifiers.platform && (key.modifiers.control || key.modifiers.alt) {
+        let held = menu::held(event);
+        let command = commands::for_key(key);
+        let covered = self.preview.is_some() || self.search.is_some() || self.palette.is_some();
+        if key.modifiers.platform
+            && (key.modifiers.control || key.modifiers.alt)
+            && (covered || command.is_none())
+        {
             return; // Leave system shortcuts such as ⌃⌘F to the menu bar.
         }
         if self.preview.is_some() {
-            if matches!(key.key.as_str(), "escape" | "space" | "enter") {
+            if !held && matches!(key.key.as_str(), "escape" | "space" | "enter") {
                 self.close_preview(window, cx);
             }
             window.prevent_default();
@@ -313,56 +346,34 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        if key.modifiers.platform && (key.key == "k" || (key.modifiers.shift && key.key == "p")) {
-            self.toggle_palette(cx);
-            window.prevent_default();
-            return;
-        }
         if self.palette.is_some() {
-            self.palette_key(key, cx);
+            if command.is_some_and(|c| c.id == Id::Commands) {
+                self.toggle_palette(cx);
+            } else {
+                self.palette_key(event, window, cx);
+            }
             window.prevent_default();
             cx.stop_propagation();
             return;
         }
-        if key.modifiers.platform && key.key == "y" {
-            self.quick_look(cx);
-            return;
-        }
-        if key.modifiers.platform && !key.modifiers.shift && key.key == "o" {
+        if let Some(command) = command {
             // A held key must not enter a folder and then open what is inside.
-            if !event.is_held && !menu::repeating() {
-                self.open_selected(cx);
+            if !held || command.id.repeats() {
+                self.run(command.id, window, cx);
             }
+            window.prevent_default();
             return;
         }
-        if key.modifiers.platform && key.key == "g" {
-            self.toggle_git(cx);
+        if key.modifiers.platform {
             return;
         }
-        if key.modifiers.platform && key.key == "f" {
-            self.start_search(cx);
-            return;
-        }
-        if !key.modifiers.platform
-            && (key.key == "space" || (key.key == "enter" && self.can_preview()))
-        {
-            self.open_preview(cx);
-            return;
-        }
-        if let Some(edit) = Edit::shortcut(key) {
-            self.edit(edit, window, cx);
-            return;
-        }
-        let action = match (key.modifiers.platform, key.key.as_str()) {
-            (true, "[" | "left") => Action::Travel(Direction::Back),
-            (true, "]" | "right") => Action::Travel(Direction::Forward),
-            (true, "up") if key.modifiers.shift => Action::Recover,
-            (true, "up") | (false, "backspace" | "left") => Action::Parent,
-            (true, ".") => Action::Hidden,
-            (true, "r") => Action::Refresh,
-            (true, "o") if key.modifiers.shift => Action::Contents,
-            (false, "enter" | "right") => Action::Enter,
-            (false, "up" | "down") => {
+        match key.key.as_str() {
+            "enter" if key.modifiers.control => self.item_menu_from_keyboard(cx),
+            "enter" | "right" if held => {}
+            "enter" if self.can_preview() => self.run(Id::Preview, window, cx),
+            "enter" | "right" => self.act(Action::Enter, cx),
+            "backspace" | "left" => self.run(Id::Up, window, cx),
+            "up" | "down" => {
                 let Some(last) = self
                     .browser
                     .current()
@@ -385,12 +396,19 @@ impl Explorer {
                     },
                 );
                 self.error = None;
+                self.notice = None;
                 cx.notify();
-                return;
             }
-            _ => return,
-        };
-        self.act(action, cx);
+            _ => {}
+        }
+    }
+
+    /// Run a command when a button is clicked.
+    fn press(id: Id, cx: &mut Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+        let view = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| this.run(id, window, cx));
+        }
     }
 
     fn row(
@@ -402,16 +420,12 @@ impl Explorer {
     ) -> impl IntoElement {
         let selected = self.selected == index;
         let folder = entry.kind.is_dir();
-        let kind = if entry.package {
-            "Package"
-        } else if folder {
-            "Folder"
-        } else if entry.kind.is_symlink() {
-            "Link"
-        } else if entry.kind.is_file() {
-            "File"
-        } else {
-            "Other"
+        let kind = match commands::Kind::of(entry) {
+            commands::Kind::Package => "Package",
+            commands::Kind::Folder => "Folder",
+            commands::Kind::Link => "Link",
+            commands::Kind::File => "File",
+            commands::Kind::Other => "Other",
         };
         let icon = if selected && focused {
             PAPER
@@ -424,7 +438,7 @@ impl Explorer {
             .id(("entry", index))
             .map(|d| self.draggable(d, entry, cx))
             .w_full()
-            .h(px(34.))
+            .h(px(ROW))
             .px_3()
             .flex()
             .items_center()
@@ -435,16 +449,27 @@ impl Explorer {
             })
             .when(selected && !focused, |row| row.bg(rgb(0xe6e8f1)))
             .when(!selected, |row| row.hover(|s| s.bg(rgb(PANEL))))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if this.busy {
                     return;
                 }
                 this.selected = index;
+                this.notice = None;
                 if event.click_count() == 2 {
-                    this.open_selected(cx);
+                    this.run(Id::Open, window, cx);
                 }
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if !this.busy {
+                        this.selected = index;
+                        this.open_item_menu(event.position, item_menu::ITEM, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .w(px(18.))
@@ -514,6 +539,7 @@ impl Render for Explorer {
             self.act(Action::Refresh, cx);
         }
         let compact = self.split || window.viewport_size().width < px(630.);
+        let state = self.state();
         let browser = self.browser.current();
         let path = self.path();
         let hidden = browser.is_some_and(Browser::hidden);
@@ -561,39 +587,32 @@ impl Render for Explorer {
                 button("back", "←")
                     .when(!self.history.can(Direction::Back), |d| d.opacity(0.35))
                     .when(self.history.can(Direction::Back), |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.act(Action::Travel(Direction::Back), cx)
-                        }))
+                        d.on_click(Self::press(Id::Back, cx))
                     }),
             )
             .child(
                 button("forward", "→")
                     .when(!self.history.can(Direction::Forward), |d| d.opacity(0.35))
                     .when(self.history.can(Direction::Forward), |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.act(Action::Travel(Direction::Forward), cx)
-                        }))
+                        d.on_click(Self::press(Id::Forward, cx))
                     }),
             )
-            .child(
-                button("up", "↑")
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Parent, cx))),
-            )
+            .child(button("up", "↑").on_click(Self::press(Id::Up, cx)))
             .child(crumbs)
             .when(browser.is_some(), |d| {
                 d.child(
                     button("search", if compact { "Find" } else { "Search  ⌘F" })
-                        .on_click(cx.listener(|this, _, _, cx| this.start_search(cx))),
+                        .on_click(Self::press(Id::Search, cx)),
                 )
                 .child(
                     button("hidden", if compact { "⌘." } else { "Hidden  ⌘." })
                         .when(hidden, |d| d.bg(rgb(INDIGO)).text_color(rgb(PAPER)))
-                        .on_click(cx.listener(|this, _, _, cx| this.act(Action::Hidden, cx))),
+                        .on_click(Self::press(Id::Hidden, cx)),
                 )
             })
             .child(
                 button("reload", if compact { "↻" } else { "Reload  ⌘R" })
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Refresh, cx))),
+                    .on_click(Self::press(Id::Reload, cx)),
             );
         let status = if self.busy {
             "Working…".into()
@@ -616,19 +635,20 @@ impl Render for Explorer {
             .map(|d| self.pane_drop(d, cx))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .when(!self.busy, |d| {
-                d.on_action(cx.listener(|this, item: &menu::FolderKey, window, cx| {
-                    // Dialogs and the About panel take keys from this window.
-                    if window.is_window_active() {
-                        this.key(&item.event(), window, cx)
-                    }
-                }))
+            .map(|d| {
+                let scopes = [Scope::Item, Scope::Folder];
+                commands::handle(d, &scopes, &state, cx, Self::run)
+            })
+            .when_some(self.item_menu.as_ref(), |d, menu| {
+                d.child(self.item_menu_view(menu, &state, cx))
             })
             .bg(rgb(PAPER))
             .text_color(rgb(INK))
             .text_size(px(15.))
             .child(toolbar)
-            .when(browser.is_some(), |d| d.child(self.edit_bar(compact, cx)))
+            .when(browser.is_some(), |d| {
+                d.child(self.edit_bar(compact, &state, cx))
+            })
             .when_some(self.git.as_ref(), |d, git| {
                 d.child(
                     div()
@@ -642,10 +662,7 @@ impl Render for Explorer {
                         .text_size(px(13.))
                         .text_color(rgb(MUTED))
                         .child(div().flex_1().min_w_0().truncate().child(git.summary()))
-                        .child(
-                            button("hide-git", "Hide")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
-                        ),
+                        .child(button("hide-git", "Hide").on_click(Self::press(Id::Git, cx))),
                 )
             })
             .when(self.browser.stale() && !self.loading, |d| {
@@ -670,9 +687,7 @@ impl Render for Explorer {
                         .child(
                             button("recover-parent", "Find parent")
                                 .text_color(rgb(INDIGO))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.act(Action::Recover, cx)),
-                                ),
+                                .on_click(Self::press(Id::Recover, cx)),
                         ),
                 )
             })
@@ -681,7 +696,7 @@ impl Render for Explorer {
             })
             .when(count == 0, |d| {
                 d.child(
-                    div()
+                    self.folder_menu(div(), cx)
                         .flex_1()
                         .flex()
                         .items_center()
@@ -700,25 +715,30 @@ impl Render for Explorer {
             })
             .when(count > 0, |d| {
                 d.child(
-                    div().px_2().flex_1().min_h(px(0.)).overflow_hidden().child(
-                        uniform_list(
-                            "files",
-                            count,
-                            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
-                                #[cfg(feature = "benchmark")]
-                                if !range.is_empty() {
-                                    benchmark::row();
-                                }
-                                let focused = this.focus.is_focused(window);
-                                let entries = this.browser.current().unwrap().entries();
-                                range
-                                    .map(|i| this.row(i, &entries[i], focused, cx))
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(self.scroll.clone())
-                        .size_full(),
-                    ),
+                    self.folder_menu(div(), cx)
+                        .px_2()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .child(
+                            uniform_list(
+                                "files",
+                                count,
+                                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                                    #[cfg(feature = "benchmark")]
+                                    if !range.is_empty() {
+                                        benchmark::row();
+                                    }
+                                    let focused = this.focus.is_focused(window);
+                                    let entries = this.browser.current().unwrap().entries();
+                                    range
+                                        .map(|i| this.row(i, &entries[i], focused, cx))
+                                        .collect::<Vec<_>>()
+                                }),
+                            )
+                            .track_scroll(self.scroll.clone())
+                            .size_full(),
+                        ),
                 )
             })
             .child(
@@ -739,7 +759,7 @@ impl Render for Explorer {
                                 .when(self.git.is_some(), |b| {
                                     b.bg(rgb(INDIGO)).text_color(rgb(PAPER))
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx))),
+                                .on_click(Self::press(Id::Git, cx)),
                         )
                     })
                     .when(self.package_selected(), |d| {
@@ -752,19 +772,19 @@ impl Render for Explorer {
                                     "Show contents  ⇧⌘O"
                                 },
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::Contents, cx))),
+                            .on_click(Self::press(Id::Contents, cx)),
                         )
                     })
                     .when(self.can_open(), |d| {
                         d.child(
                             button("open", if compact { "Open" } else { "Open  ⌘O" })
-                                .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
+                                .on_click(Self::press(Id::Open, cx)),
                         )
                     })
                     .when(self.can_preview(), |d| {
                         d.child(
                             button("preview", "Preview  Space")
-                                .on_click(cx.listener(|this, _, _, cx| this.open_preview(cx))),
+                                .on_click(Self::press(Id::Preview, cx)),
                         )
                     })
                     .when(browser.is_some(), |d| {
@@ -773,7 +793,7 @@ impl Render for Explorer {
                         })
                         .child(
                             button("show-commands", if compact { "⌘K" } else { "Commands  ⌘K" })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
+                                .on_click(Self::press(Id::Commands, cx)),
                         )
                     }),
             )

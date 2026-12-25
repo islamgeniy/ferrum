@@ -105,6 +105,10 @@ impl History {
         }
     }
 
+    pub(super) fn folder(&self, direction: Direction) -> Option<&Path> {
+        self.target(direction).map(|visit| visit.path.as_path())
+    }
+
     pub(super) fn can(&self, direction: Direction) -> bool {
         self.target(direction).is_some()
     }

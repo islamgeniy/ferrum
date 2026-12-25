@@ -77,10 +77,12 @@ impl Workspace {
     fn focus(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = side;
         for pane in &self.panes {
-            let tab = pane.current();
-            if tab.read(cx).split != self.split {
+            let (tab, tabs) = (pane.current(), pane.tabs.len());
+            let view = tab.read(cx);
+            if (view.split, view.tabs) != (self.split, tabs) {
                 tab.update(cx, |view, cx| {
                     view.split = self.split;
+                    view.tabs = tabs;
                     cx.notify()
                 });
             }
@@ -134,23 +136,41 @@ impl Workspace {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
+    /// Run a tab or pane command. Folder commands belong to the focused tab.
+    fn run(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.active;
-        match (m.platform, m.control, k.key.as_str()) {
-            (true, false, "t") => self.new_tab(side, window, cx),
-            (true, false, "w") => self.close(side, window, cx),
-            (true, false, "q") => {
-                self.quit(window, cx);
-            }
-            (true, false, "\\") => self.toggle(window, cx),
-            (false, true, "tab") => {
-                self.panes[side].cycle(m.shift);
+        let tab = self.panes[side].current().clone();
+        if let Some(reason) = id.blocked(&tab.read(cx).state()) {
+            return tab.update(cx, |view, cx| view.refuse(id, reason, cx));
+        }
+        match id {
+            Id::NewTab => self.new_tab(side, window, cx),
+            Id::CloseTab => self.close(side, window, cx),
+            Id::Split => self.toggle(window, cx),
+            Id::SwitchPane => self.focus(1 - side, window, cx),
+            Id::NextTab | Id::PreviousTab => {
+                self.panes[side].cycle(id == Id::PreviousTab);
                 self.focus(side, window, cx);
             }
-            (false, false, "tab") if self.split => self.focus(1 - side, window, cx),
-            _ => return,
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.platform && !key.modifiers.control && key.key == "q" {
+            self.quit(window, cx);
+        } else {
+            let tab = self.panes[self.active].current().read(cx);
+            let Some(command) = commands::for_key(key)
+                .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
+                .filter(|c| c.id != Id::SwitchPane || self.split)
+            else {
+                return;
+            };
+            if command.id.repeats() || !menu::held(event) {
+                self.run(command.id, window, cx);
+            }
         }
         cx.stop_propagation();
         window.prevent_default();
@@ -273,11 +293,10 @@ impl Render for Workspace {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .capture_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(|this, item: &menu::WindowKey, window, cx| {
-                if window.is_window_active() {
-                    this.key(&item.event(), window, cx)
-                }
-            }))
+            .map(|d| {
+                let state = self.panes[self.active].current().read(cx).state();
+                commands::handle(d, &[Scope::Window], &state, cx, Self::run)
+            })
             .on_action(cx.listener(|_, _: &menu::Minimize, window, _| {
                 if window.is_window_active() {
                     window.minimize_window()
