@@ -36,6 +36,12 @@ class PackagingTests(unittest.TestCase):
             archive.assert_called_once_with(app, Path("submission.zip"))
             run.assert_called_once_with("xcrun", "stapler", "staple", app)
 
+    def test_access_prompts_explain_every_protected_location(self):
+        info = package.info_plist("org.example.Ferrum", "1.0.0")
+        for place in ["DesktopFolder", "DocumentsFolder", "DownloadsFolder", "RemovableVolumes", "NetworkVolumes"]:
+            self.assertIn("Ferrum needs access", info[f"NS{place}UsageDescription"])
+        self.assertEqual((info["CFBundleIdentifier"], info["CFBundleVersion"]), ("org.example.Ferrum", "1.0.0"))
+
     def test_failed_gatekeeper_check_leaves_no_release(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)

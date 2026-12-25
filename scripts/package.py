@@ -51,6 +51,22 @@ def build():
     return binary, version, arch
 
 
+def info_plist(bundle_id, version):
+    info = dict(CFBundleIdentifier=bundle_id, CFBundleName="Ferrum",
+                CFBundleExecutable="Ferrum", CFBundlePackageType="APPL",
+                CFBundleInfoDictionaryVersion="6.0",
+                CFBundleVersion=version, CFBundleShortVersionString=version,
+                LSApplicationCategoryType="public.app-category.utilities",
+                NSHighResolutionCapable=True)
+    # macOS shows this text when it first asks for access to each location.
+    for key, place in [("DesktopFolder", "your Desktop"), ("DocumentsFolder", "your Documents folder"),
+                       ("DownloadsFolder", "your Downloads folder"),
+                       ("RemovableVolumes", "removable volumes"), ("NetworkVolumes", "network volumes")]:
+        info[f"NS{key}UsageDescription"] = (
+            f"Ferrum needs access to show {place}. It changes only the items you choose.")
+    return info
+
+
 def archive(app, destination):
     run("ditto", "-c", "-k", "--keepParent", app, destination)
 
@@ -92,11 +108,7 @@ def package(release):
         (contents / "MacOS").mkdir(parents=True)
         shutil.copyfile(binary, contents / "MacOS/Ferrum")
         (contents / "MacOS/Ferrum").chmod(0o755)
-        info = dict(CFBundleIdentifier=bundle_id, CFBundleName="Ferrum",
-                    CFBundleExecutable="Ferrum", CFBundlePackageType="APPL",
-                    CFBundleVersion=version, CFBundleShortVersionString=version,
-                    NSHighResolutionCapable=True)
-        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(bundle_id, version)))
         run("plutil", "-lint", contents / "Info.plist")
         run("codesign", "--sign", identity, "--options", "runtime",
             "--timestamp" if release else "--timestamp=none", app)
