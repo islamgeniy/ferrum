@@ -103,6 +103,8 @@ Select one item and use the action bar or a shortcut.
 
 Cancel the dialog or press Escape to leave the filesystem unchanged. After confirmation, wait for the operation to finish. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After an item is moved away or sent to Trash, the selection stays at the same row. A symlink is handled as a link. Trash has no permanent deletion fallback.
 
+The Trash question starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
+
 The app checks the selected item and its parent again before acting. Concurrent changes can still race path-based macOS calls. Avoid changing the same item in another app during an operation. If a large transfer fails, inspect both folders before retrying.
 
 ## Access errors
