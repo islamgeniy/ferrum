@@ -1,0 +1,613 @@
+//! One table of commands. The menu bar, ⌘K, keys, right-click menus and buttons
+//! all read it, so they share titles, shortcuts and checks.
+use super::*;
+use gpui::{Action as GpuiAction, ClipboardItem, KeyBinding, Keystroke};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// Acts on the selected item.
+    Item,
+    /// Acts on the folder in this tab.
+    Folder,
+    /// Acts on tabs and panes. The workspace runs it, from any view.
+    Window,
+}
+
+pub(super) struct Command {
+    pub(super) id: Id,
+    pub(super) scope: Scope,
+    pub(super) title: &'static str,
+    /// The first key is shown. The others are alternatives.
+    pub(super) keys: &'static [&'static str],
+    /// More words that find this command in ⌘K.
+    also: &'static str,
+}
+
+macro_rules! commands {
+    ($($id:ident $scope:ident $title:literal [$($key:literal),*] $also:literal)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(super) enum Id { $($id),* }
+
+        pub(super) const ALL: &[Command] = &[$(Command {
+            id: Id::$id,
+            scope: Scope::$scope,
+            title: $title,
+            keys: &[$($key),*],
+            also: $also,
+        }),*];
+
+        /// GPUI dims a menu item when nothing handles its action type, so each
+        /// command has a type of its own.
+        mod actions {
+            gpui::actions!(command, [$($id),*]);
+        }
+
+        impl Id {
+            pub(super) fn action(self) -> Box<dyn GpuiAction> {
+                match self { $(Self::$id => Box::new(actions::$id)),* }
+            }
+
+            pub(super) fn binding(self, key: &str, context: &str) -> KeyBinding {
+                match self { $(Self::$id => KeyBinding::new(key, actions::$id, Some(context))),* }
+            }
+        }
+    };
+}
+
+commands! {
+    Open        Item   "Open"                     ["cmd-o"]                "default app"
+    CopyTo      Item   "Copy to…"                 ["cmd-d"]                "duplicate"
+    MoveTo      Item   "Move to…"                 ["cmd-shift-m"]          ""
+    Rename      Item   "Rename…"                  ["cmd-enter"]            "name"
+    Preview     Item   "Preview"                  ["space"]                "view"
+    QuickLook   Item   "Quick Look"               ["cmd-y"]                ""
+    Contents    Item   "Show Package Contents"    ["cmd-shift-o"]          "app bundle"
+    CopyPath    Item   "Copy Path"                ["cmd-alt-c"]            "clipboard location"
+    Trash       Item   "Move to Trash…"           ["cmd-backspace"]        "delete remove"
+    Search      Folder "Search This Folder"       ["cmd-f"]                "find subfolders"
+    NewFile     Folder "New File…"                ["cmd-n"]                "create"
+    NewFolder   Folder "New Folder…"              ["cmd-shift-n"]          "create directory"
+    Reload      Folder "Reload Folder"            ["cmd-r"]                "refresh"
+    Terminal    Folder "Open Terminal Here"       []                       "shell"
+    Back        Folder "Back"                     ["cmd-[", "cmd-left"]    "history previous"
+    Forward     Folder "Forward"                  ["cmd-]", "cmd-right"]   "history next"
+    Up          Folder "Enclosing Folder"         ["cmd-up"]               "parent go up"
+    Recover     Folder "Nearest Available Parent" ["cmd-shift-up"]         "find recover"
+    Hidden      Folder "Toggle Hidden Files"      ["cmd-."]                "dotfiles show hide"
+    Git         Folder "Toggle Git Status"        ["cmd-g"]                "branch changes"
+    Commands    Folder "Commands…"                ["cmd-k", "cmd-shift-p"] ""
+    Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
+    SwitchPane  Window "Switch Pane"              ["tab", "shift-tab"]     "other focus"
+    NewTab      Window "New Tab"                  ["cmd-t"]                ""
+    CloseTab    Window "Close Tab"                ["cmd-w"]                ""
+    NextTab     Window "Next Tab"                 ["ctrl-tab"]             ""
+    PreviousTab Window "Previous Tab"             ["ctrl-shift-tab"]       ""
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    File,
+    Folder,
+    Package,
+    Link,
+    Other,
+}
+
+impl Kind {
+    pub(super) fn of(entry: &Entry) -> Self {
+        if entry.package {
+            Self::Package
+        } else if entry.kind.is_dir() {
+            Self::Folder
+        } else if entry.kind.is_symlink() {
+            Self::Link
+        } else if entry.kind.is_file() {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// What commands need to know about a tab to describe or refuse themselves.
+#[derive(Clone, Default)]
+pub(super) struct State {
+    /// The open folder. None until its first listing arrives.
+    folder: Option<String>,
+    item: Option<(String, Kind)>,
+    parent: Option<String>,
+    back: Option<String>,
+    forward: Option<String>,
+    loading: bool,
+    stale: bool,
+    busy: bool,
+    quick_look: bool,
+    hidden: bool,
+    git: bool,
+    split: bool,
+    tabs: usize,
+}
+
+const BUSY: &str = "Another operation is still running";
+const LOADING: &str = "Folder is still loading";
+
+impl Id {
+    pub(super) fn command(self) -> &'static Command {
+        &ALL[self as usize]
+    }
+
+    /// Commands that change files.
+    fn edits(self) -> bool {
+        use Id::*;
+        matches!(self, CopyTo | MoveTo | Rename | Trash | NewFile | NewFolder)
+    }
+
+    /// Holding a key must not open, edit or toggle something over and over.
+    pub(super) fn repeats(self) -> bool {
+        use Id::*;
+        matches!(
+            self,
+            Back | Forward | Up | SwitchPane | NextTab | PreviousTab
+        )
+    }
+
+    /// Why this command cannot run now.
+    pub(super) fn blocked(self, state: &State) -> Option<&'static str> {
+        use Id::*;
+        // Tabs and panes stay usable while a file operation runs.
+        match self {
+            NewTab | Split => return None,
+            SwitchPane => return (!state.split).then_some("Open two panes first"),
+            NextTab | PreviousTab => return (state.tabs < 2).then_some("This pane has one tab"),
+            _ if state.busy => return Some(BUSY),
+            CloseTab => return None,
+            // These work without a listing, to get away from a missing folder.
+            Reload | Recover => return None,
+            Up => return state.parent.is_none().then_some("Already at the top"),
+            _ if state.folder.is_none() => {
+                return Some(if state.loading {
+                    LOADING
+                } else {
+                    "Folder is unavailable"
+                })
+            }
+            // Leaving a slow folder is allowed.
+            Back => return state.back.is_none().then_some("No earlier folder"),
+            Forward => return state.forward.is_none().then_some("No later folder"),
+            Hidden => return None,
+            _ if state.loading => return Some(LOADING),
+            _ => {}
+        }
+        if self.edits() && state.stale {
+            return Some("Reload the folder first");
+        }
+        if self.command().scope != Scope::Item {
+            return None;
+        }
+        let Some((_, kind)) = state.item else {
+            return Some("Select an item");
+        };
+        match (self, kind) {
+            (Open, Kind::Link) => Some("Links are not opened"),
+            (Open, Kind::Other) => Some("Select a file, package or folder"),
+            (Preview, kind) if kind != Kind::File => Some("Select a file"),
+            (QuickLook, _) if state.quick_look => Some("Close the open Quick Look window first"),
+            (QuickLook, Kind::Link | Kind::Other) => Some("Select a file or folder"),
+            (Contents, kind) if kind != Kind::Package => Some("Select a package"),
+            _ => None,
+        }
+    }
+
+    /// What this command will do now, in words.
+    pub(super) fn says(self, state: &State) -> String {
+        use Id::*;
+        let or = |name: &Option<String>, other: &str| name.clone().unwrap_or_else(|| other.into());
+        let folder = or(&state.folder, "this folder");
+        let (item, kind) = state
+            .item
+            .clone()
+            .unwrap_or_else(|| ("the selected item".into(), Kind::Other));
+        match self {
+            Open if matches!(kind, Kind::File | Kind::Package) => {
+                format!("Open {item} in its default app")
+            }
+            Open => format!("Open {item}"),
+            CopyTo => format!("Choose a folder for a copy of {item}"),
+            MoveTo => format!("Choose a folder to move {item} to"),
+            Rename => format!("Ask for a new name for {item}"),
+            Preview => format!("Preview {item}"),
+            QuickLook => format!("Show {item} in Quick Look"),
+            Contents => format!("Show what is inside {item}"),
+            CopyPath => format!("Put the path of {item} on the clipboard"),
+            Trash => format!("Ask before moving {item} to the Trash"),
+            Search => format!("Search {folder} and its subfolders"),
+            NewFile => format!("Ask for a name, then create a file in {folder}"),
+            NewFolder => format!("Ask for a name, then create a folder in {folder}"),
+            Reload => format!("Read {folder} again"),
+            Terminal => format!("Open Terminal in {folder}"),
+            Back => format!("Go back to {}", or(&state.back, "the last folder")),
+            Forward => format!("Go forward to {}", or(&state.forward, "the next folder")),
+            Up => format!("Go up to {}", or(&state.parent, "the enclosing folder")),
+            Recover => "Go to the nearest folder that still exists".into(),
+            Hidden if state.hidden => "Hide names that start with a dot".into(),
+            Hidden => "Show names that start with a dot".into(),
+            Git if state.git => "Hide Git status".into(),
+            Git => format!("Show Git status for {folder}"),
+            Commands => "List every command".into(),
+            Split if state.split => "Show one pane".into(),
+            Split => "Show a second pane beside this one".into(),
+            SwitchPane => "Move the focus to the other pane".into(),
+            NewTab => format!("Open {folder} in a new tab"),
+            CloseTab => "Close this tab".into(),
+            NextTab => "Show the next tab".into(),
+            PreviousTab => "Show the previous tab".into(),
+        }
+    }
+
+    pub(super) fn refusal(self, reason: &str) -> String {
+        let title = self.command().title.trim_end_matches('…');
+        let title = title.strip_suffix(" to").unwrap_or(title);
+        format!("{title} is not available. {reason}.")
+    }
+}
+
+impl Command {
+    pub(super) fn matches(&self, query: &str) -> bool {
+        let text = format!("{} {}", self.title, self.also).to_lowercase();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| text.contains(word))
+    }
+
+    /// The shortcut as macOS writes it, or nothing.
+    pub(super) fn shortcut(&self) -> String {
+        self.keys
+            .first()
+            .map_or_else(String::new, |key| symbols(key))
+    }
+}
+
+pub(super) fn parse(key: &str) -> Keystroke {
+    Keystroke::parse(key).expect("command shortcuts are valid")
+}
+
+fn symbols(key: &str) -> String {
+    let key = parse(key);
+    let mut text = String::new();
+    for (on, symbol) in [
+        (key.modifiers.control, '⌃'),
+        (key.modifiers.alt, '⌥'),
+        (key.modifiers.shift, '⇧'),
+        (key.modifiers.platform, '⌘'),
+    ] {
+        if on {
+            text.push(symbol);
+        }
+    }
+    text + &match key.key.as_str() {
+        "enter" => "↩".into(),
+        "backspace" => "⌫".into(),
+        "tab" => "⇥".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "space" => "Space".into(),
+        other => other.to_uppercase(),
+    }
+}
+
+pub(super) fn for_key(key: &Keystroke) -> Option<&'static Command> {
+    ALL.iter().find(|command| {
+        command.keys.iter().any(|own| {
+            let own = parse(own);
+            own.key == key.key && own.modifiers == key.modifiers
+        })
+    })
+}
+
+fn folder_name(path: &Path) -> String {
+    display(path.file_name().unwrap_or(path.as_os_str()))
+}
+
+impl Explorer {
+    pub(super) fn state(&self) -> State {
+        let folder = self.browser.current();
+        let visit = |direction| self.history.folder(direction).map(folder_name);
+        State {
+            folder: folder.map(|b| folder_name(b.path())),
+            item: folder
+                .and_then(|b| b.entries().get(self.selected))
+                .map(|e| (display(&e.name), Kind::of(e))),
+            parent: self.path().parent().map(folder_name),
+            back: visit(Direction::Back),
+            forward: visit(Direction::Forward),
+            loading: self.loading,
+            stale: self.browser.stale(),
+            busy: self.busy,
+            quick_look: self.quick_look_active,
+            hidden: folder.is_some_and(Browser::hidden),
+            git: self.git.is_some(),
+            split: self.split,
+            tabs: self.tabs,
+        }
+    }
+
+    /// Say why a command did nothing, unless the bar already does.
+    pub(super) fn refuse(&mut self, id: Id, reason: &str, cx: &mut Context<Self>) {
+        if !self.busy && !self.loading {
+            self.notice = Some(id.refusal(reason));
+            cx.notify();
+        }
+    }
+
+    /// Run a command from the menu bar, ⌘K, a key, a right-click menu or a button.
+    pub(super) fn run(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_item_menu(cx);
+        if let Some(reason) = id.blocked(&self.state()) {
+            return self.refuse(id, reason, cx);
+        }
+        if id.command().scope == Scope::Window {
+            return window.dispatch_action(id.action(), cx);
+        }
+        if id != Id::Commands {
+            self.error = None;
+            self.notice = None;
+        }
+        match id {
+            Id::Open => self.open_selected(cx),
+            Id::CopyTo => self.edit(Edit::Copy, window, cx),
+            Id::MoveTo => self.edit(Edit::Move, window, cx),
+            Id::Rename => self.edit(Edit::Rename, window, cx),
+            Id::Preview => self.open_preview(cx),
+            Id::QuickLook => self.quick_look(cx),
+            Id::Contents => self.act(Action::Contents, cx),
+            Id::CopyPath => self.copy_path(cx),
+            Id::Trash => self.edit(Edit::Trash, window, cx),
+            Id::Search => self.start_search(cx),
+            Id::NewFile => self.edit(Edit::File, window, cx),
+            Id::NewFolder => self.edit(Edit::Folder, window, cx),
+            Id::Reload => self.act(Action::Refresh, cx),
+            Id::Terminal => self.open_terminal(cx),
+            Id::Back => self.act(Action::Travel(Direction::Back), cx),
+            Id::Forward => self.act(Action::Travel(Direction::Forward), cx),
+            Id::Up => self.act(Action::Parent, cx),
+            Id::Recover => self.act(Action::Recover, cx),
+            Id::Hidden => self.act(Action::Hidden, cx),
+            Id::Git => self.toggle_git(cx),
+            Id::Commands => self.toggle_palette(cx),
+            Id::Split
+            | Id::SwitchPane
+            | Id::NewTab
+            | Id::CloseTab
+            | Id::NextTab
+            | Id::PreviousTab => unreachable!("the workspace runs window commands"),
+        }
+        cx.notify();
+    }
+
+    /// Copy the real path. The name on screen may have unusual characters escaped.
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
+        let Some((folder, entry)) = self
+            .browser
+            .current()
+            .and_then(|b| Some((b.path(), b.entries().get(self.selected)?)))
+        else {
+            return;
+        };
+        match folder.join(&entry.name).into_os_string().into_string() {
+            Ok(path) => {
+                self.notice = Some(format!("Copied the path of {}", display(&entry.name)));
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+            }
+            Err(_) => self.error = Some("This path cannot be written as text.".into()),
+        }
+    }
+}
+
+/// Handle the commands in `scopes` that can run now. The others stay without a
+/// handler, which dims them in the menu bar.
+pub(super) fn handle<V: 'static, E: InteractiveElement>(
+    mut element: E,
+    scopes: &[Scope],
+    state: &State,
+    cx: &mut Context<V>,
+    run: fn(&mut V, Id, &mut Window, &mut Context<V>),
+) -> E {
+    for command in ALL {
+        let id = command.id;
+        if scopes.contains(&command.scope) && id.blocked(state).is_none() {
+            element = element.on_boxed_action(
+                &*id.action(),
+                cx.listener(move |view, _: &dyn GpuiAction, window, cx| {
+                    // Dialogs and the About panel take keys from this window.
+                    if window.is_window_active() {
+                        run(view, id, window, cx)
+                    }
+                }),
+            );
+        }
+    }
+    element
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(kind: Kind) -> State {
+        State {
+            folder: Some("Work".into()),
+            item: Some(("notes".into(), kind)),
+            parent: Some("Home".into()),
+            back: Some("Before".into()),
+            forward: Some("After".into()),
+            split: true,
+            tabs: 2,
+            ..State::default()
+        }
+    }
+
+    fn available(state: &State) -> Vec<Id> {
+        ALL.iter()
+            .map(|c| c.id)
+            .filter(|id| id.blocked(state).is_none())
+            .collect()
+    }
+
+    #[test]
+    fn shortcuts_are_unique_and_find_their_command() {
+        let mut seen: Vec<Keystroke> = Vec::new();
+        for command in ALL {
+            assert_eq!(command.id.command().id, command.id);
+            for key in command.keys {
+                let key = parse(key);
+                assert!(!seen.contains(&key), "{key:?} is used twice");
+                assert_eq!(for_key(&key).unwrap().id, command.id);
+                seen.push(key);
+            }
+        }
+        assert_eq!(for_key(&parse("cmd-alt-c")).unwrap().id, Id::CopyPath);
+        for other in ["cmd-c", "cmd-alt-h", "cmd-ctrl-f", "alt-c", "c", "enter"] {
+            assert!(for_key(&parse(other)).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn every_command_says_what_it_does_or_why_it_cannot_run() {
+        let kinds = [
+            Kind::File,
+            Kind::Folder,
+            Kind::Package,
+            Kind::Link,
+            Kind::Other,
+        ];
+        let mut states: Vec<State> = kinds.into_iter().map(ready).collect();
+        let base = ready(Kind::File);
+        states.extend([
+            State::default(),
+            State {
+                item: None,
+                ..base.clone()
+            },
+            State {
+                loading: true,
+                ..base.clone()
+            },
+            State {
+                stale: true,
+                ..base.clone()
+            },
+            State {
+                busy: true,
+                ..base.clone()
+            },
+            State {
+                hidden: true,
+                git: true,
+                ..base
+            },
+        ]);
+        for command in ALL {
+            let mut ran = false;
+            for state in &states {
+                match command.id.blocked(state) {
+                    None => {
+                        ran = true;
+                        let words = command.id.says(state);
+                        assert!(words.contains(' ') && !words.ends_with('.'), "{words}");
+                        assert!(!words.contains("the selected item"), "{words}");
+                    }
+                    Some(reason) => {
+                        assert!(reason.contains(' ') && !reason.ends_with('.'), "{reason}")
+                    }
+                }
+            }
+            assert!(ran, "{} is never available", command.title);
+        }
+    }
+
+    #[test]
+    fn edits_wait_for_a_current_listing_but_leaving_a_folder_does_not() {
+        use Id::*;
+        let edits = [CopyTo, MoveTo, Rename, Trash, NewFile, NewFolder];
+        let base = ready(Kind::File);
+        assert!(edits.iter().all(|id| available(&base).contains(id)));
+        for state in [
+            State {
+                loading: true,
+                ..base.clone()
+            },
+            State {
+                stale: true,
+                ..base.clone()
+            },
+            State {
+                busy: true,
+                ..base.clone()
+            },
+            State {
+                folder: None,
+                item: None,
+                ..base.clone()
+            },
+        ] {
+            assert!(!available(&state).iter().any(|id| edits.contains(id)));
+        }
+        let slow = available(&State {
+            loading: true,
+            ..base.clone()
+        });
+        for id in [Back, Forward, Up, Recover, Reload, Hidden, NewTab] {
+            assert!(slow.contains(&id), "{id:?}");
+        }
+        // A running operation keeps its tab open and leaves other tabs usable.
+        assert_eq!(
+            available(&State { busy: true, ..base }),
+            [Split, SwitchPane, NewTab, NextTab, PreviousTab]
+        );
+    }
+
+    #[test]
+    fn reasons_follow_the_selected_item() {
+        use Id::*;
+        let blocked = |id: Id, kind| id.blocked(&ready(kind));
+        assert_eq!(blocked(Open, Kind::Link), Some("Links are not opened"));
+        assert_eq!(blocked(Open, Kind::Folder), None);
+        assert_eq!(blocked(Preview, Kind::Package), Some("Select a file"));
+        assert_eq!(blocked(Contents, Kind::Folder), Some("Select a package"));
+        assert_eq!(blocked(CopyPath, Kind::Link), None);
+        let top = State {
+            parent: None,
+            ..ready(Kind::File)
+        };
+        assert_eq!(Up.blocked(&top), Some("Already at the top"));
+        assert_eq!(
+            Open.says(&ready(Kind::File)),
+            "Open notes in its default app"
+        );
+        assert_eq!(Open.says(&ready(Kind::Folder)), "Open notes");
+        for (id, words) in [
+            (CopyTo, "Copy is not available. Select an item."),
+            (Trash, "Move to Trash is not available. Select an item."),
+        ] {
+            assert_eq!(id.refusal("Select an item"), words);
+        }
+    }
+
+    #[test]
+    fn shortcuts_read_as_macos_writes_them() {
+        for (id, text) in [
+            (Id::NewFolder, "⇧⌘N"),
+            (Id::CopyPath, "⌥⌘C"),
+            (Id::Trash, "⌘⌫"),
+            (Id::PreviousTab, "⌃⇧⇥"),
+            (Id::Preview, "Space"),
+            (Id::Split, "⌘\\"),
+            (Id::Terminal, ""),
+        ] {
+            assert_eq!(id.command().shortcut(), text);
+        }
+    }
+}

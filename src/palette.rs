@@ -1,56 +1,22 @@
-use super::*;
-use gpui::Keystroke;
+use super::{
+    commands::{Command, ALL},
+    *,
+};
 use std::{
     os::unix::fs::MetadataExt,
-    process::{Command, Stdio},
+    process::{self, Stdio},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Item {
-    Terminal,
-    Open,
-    Preview,
-    QuickLook,
-    Git,
-    Search,
-    Hidden,
-    Reload,
-}
-
-impl Item {
-    fn label(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Terminal => ("Open Terminal here", ""),
-            Self::Open => ("Open in default app", "⌘O"),
-            Self::QuickLook => ("Quick Look selection", "⌘Y"),
-            Self::Preview => ("Preview selected file", "Space"),
-            Self::Git => ("Toggle Git status", "⌘G"),
-            Self::Search => ("Search this folder", "⌘F"),
-            Self::Hidden => ("Toggle hidden files", "⌘."),
-            Self::Reload => ("Reload folder", "⌘R"),
-        }
-    }
-}
-
-fn matches(query: &str, preview: bool, open: bool) -> Vec<Item> {
-    use Item::*;
-    let query = query.to_lowercase();
-    [
-        Terminal, Open, Preview, QuickLook, Git, Search, Hidden, Reload,
-    ]
-    .into_iter()
-    .filter(|&item| preview || item != Preview)
-    .filter(|&item| open || item != Open)
-    .filter(|item| {
-        let label = item.label().0.to_lowercase();
-        query.split_whitespace().all(|word| label.contains(word))
-    })
-    .collect()
+/// Every command that matches, including those that cannot run now.
+fn matches(query: &str) -> Vec<&'static Command> {
+    ALL.iter()
+        .filter(|command| command.id != Id::Commands && command.matches(query))
+        .collect()
 }
 
 // Give Launch Services a directory URL via an absolute path argument. Never
 // interpolate a path into a shell command or send text to a running shell.
-fn terminal_command(path: &Path, id: (u64, u64)) -> io::Result<Command> {
+fn terminal_command(path: &Path, id: (u64, u64)) -> io::Result<process::Command> {
     let meta = path.metadata()?;
     if !path.is_absolute()
         || !meta.is_dir()
@@ -61,7 +27,7 @@ fn terminal_command(path: &Path, id: (u64, u64)) -> io::Result<Command> {
             "Folder changed. Reload before opening Terminal.",
         ));
     }
-    let mut command = Command::new("/usr/bin/open");
+    let mut command = process::Command::new("/usr/bin/open");
     command
         .args(["-b", "com.apple.Terminal"])
         .arg(path)
@@ -99,56 +65,55 @@ impl Explorer {
         cx.notify();
     }
 
-    fn run_command(&mut self, command: Item, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.error = None;
-        self.notice = None;
-        match command {
-            Item::Terminal => {
-                let Some(folder) = self.browser.current() else {
-                    return;
-                };
-                let path = folder.path().to_owned();
-                let id = folder.directory_id;
-                self.busy = true;
-                let worker = cx
-                    .background_executor()
-                    .spawn(async move { launch(&path, id) });
-                cx.spawn(async move |view, cx| {
-                    let result = worker.await;
-                    let _ = view.update(cx, |this, cx| {
-                        this.busy = false;
-                        match result {
-                            Ok(()) => this.notice = Some("Opened Terminal".into()),
-                            Err(error) => this.error = Some(recovery::describe("Terminal", &error)),
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            Item::Open => self.open_selected(cx),
-            Item::QuickLook => self.quick_look(cx),
-            Item::Preview => self.open_preview(cx),
-            Item::Git => self.toggle_git(cx),
-            Item::Search => self.start_search(cx),
-            Item::Hidden => self.act(Action::Hidden, cx),
-            Item::Reload => self.act(Action::Refresh, cx),
-        }
-        cx.notify();
+    pub(super) fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.browser.current() else {
+            return;
+        };
+        let path = folder.path().to_owned();
+        let id = folder.directory_id;
+        self.busy = true;
+        let worker = cx
+            .background_executor()
+            .spawn(async move { launch(&path, id) });
+        cx.spawn(async move |view, cx| {
+            let result = worker.await;
+            let _ = view.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => this.notice = Some("Opened Terminal".into()),
+                    Err(error) => this.error = Some(recovery::describe("Terminal", &error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub(super) fn palette_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
-        let (preview, open) = (self.can_preview(), self.can_open());
+    /// Close ⌘K and run the command. One that cannot run leaves it open, where
+    /// the last line gives the reason.
+    fn choose(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if id.blocked(&self.state()).is_none() {
+            self.palette = None;
+            self.run(id, window, cx);
+        }
+    }
+
+    pub(super) fn palette_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
         let Some(palette) = &mut self.palette else {
             return;
         };
-        let items = matches(&palette.query, preview, open);
+        let items = matches(&palette.query);
         match key.key.as_str() {
             "escape" => return self.toggle_palette(cx),
             "enter" => {
-                if let Some(&item) = items.get(palette.selected) {
-                    self.run_command(item, cx);
+                if let Some(command) = items.get(palette.selected).filter(|_| !menu::held(event)) {
+                    self.choose(command.id, window, cx);
                 }
                 return;
             }
@@ -195,8 +160,16 @@ impl Explorer {
 
 impl Palette {
     pub(super) fn render(&self, view: &Explorer, cx: &mut Context<Explorer>) -> impl IntoElement {
-        let items = matches(&self.query, view.can_preview(), view.can_open());
+        let items = matches(&self.query);
+        let state = view.state();
         let selected = self.selected;
+        let words = items.get(selected).map_or_else(
+            || "Try another word".into(),
+            |command| match command.id.blocked(&state) {
+                Some(reason) => command.id.refusal(reason),
+                None => format!("↩  {}", command.id.says(&state)),
+            },
+        );
         let name = display(view.path().as_os_str());
         let field = if self.query.is_empty() {
             "Type a command…".into()
@@ -279,8 +252,9 @@ impl Palette {
                                 let focused = this.focus.is_focused(window);
                                 range
                                     .map(|i| {
-                                        let item = items[i];
-                                        let (label, shortcut) = item.label();
+                                        let command = items[i];
+                                        let id = command.id;
+                                        let reason = id.blocked(&state);
                                         div()
                                             .id(("command", i))
                                             .h(px(42.))
@@ -292,6 +266,7 @@ impl Palette {
                                             .text_size(px(15.))
                                             .cursor_pointer()
                                             .rounded_md()
+                                            .when(reason.is_some(), |d| d.text_color(rgb(MUTED)))
                                             .when(selected == i && focused, |d| {
                                                 d.bg(rgb(INDIGO)).text_color(rgb(PAPER))
                                             })
@@ -299,10 +274,15 @@ impl Palette {
                                                 d.bg(rgb(0xe6e8f1))
                                             })
                                             .when(selected != i, |d| d.hover(|s| s.bg(rgb(PANEL))))
-                                            .child(label)
-                                            .child(div().text_size(px(13.)).child(shortcut))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run_command(item, cx)
+                                            .child(command.title)
+                                            .child(
+                                                div().text_size(px(13.)).child(reason.map_or_else(
+                                                    || command.shortcut(),
+                                                    Into::into,
+                                                )),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.choose(id, window, cx)
                                             }))
                                     })
                                     .collect::<Vec<_>>()
@@ -320,7 +300,8 @@ impl Palette {
                     .px_4()
                     .py_2()
                     .text_color(rgb(MUTED))
-                    .child("↑↓ Select     ↩ Run     Esc Cancel"),
+                    .truncate()
+                    .child(words),
             )
     }
 }
@@ -330,14 +311,15 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
     #[test]
-    fn palette_filters_commands_by_context_and_words() {
-        assert_eq!(matches("TeRM", false, false), [Item::Terminal]);
-        assert_eq!(matches("stat git", false, false), [Item::Git]);
-        assert!(matches("preview", false, true).is_empty());
-        assert_eq!(matches("preview", true, false), [Item::Preview]);
-        assert!(matches("default app", true, false).is_empty());
-        assert_eq!(matches("default app", false, true), [Item::Open]);
-        assert!(matches("no such action", true, true).is_empty());
+    fn palette_finds_commands_by_any_of_their_words() {
+        let ids = |query| matches(query).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids("TeRM"), [Id::Terminal]);
+        assert_eq!(ids("stat git"), [Id::Git]);
+        assert_eq!(ids("preview"), [Id::Preview]);
+        assert_eq!(ids("default app"), [Id::Open]);
+        assert_eq!(ids("delete"), [Id::Trash]);
+        assert!(ids("no such action").is_empty());
+        assert_eq!(ids("").len(), ALL.len() - 1);
     }
     #[test]
     fn terminal_uses_one_literal_directory_argument_and_rejects_stale_paths() -> io::Result<()> {

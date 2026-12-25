@@ -22,7 +22,7 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑ and ↓ to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists these commands with their shortcuts. Commands for the current folder are dimmed in search, previews and the command palette, and during file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
+The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search, previews and the command palette, and during file operations. In name dialogs, use the Edit menu shortcuts to cut, copy, paste and select all.
 
 ## Tabs and split view
 
@@ -54,11 +54,19 @@ While a query is active, Ferrum checks directory metadata about every 1.5 second
 
 While browsing a folder, press ⌘K or ⇧⌘P, or click Commands in the bottom bar. Type part of a command, use ↑ and ↓ to choose, then press Return. Escape cancels.
 
-For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input. The palette also offers opening and preview for regular files, Git status, search, hidden files and reload.
+The list has every command. The last line says what Return will do with the current selection. A command that cannot run stays in the list with the reason, and Return leaves the palette open.
+
+For example, type `term` and press Return to open macOS Terminal in the active pane’s current folder. Ferrum passes the folder path directly to macOS Launch Services. It sends no shell input.
+
+## Right-click menus
+
+Right-click or Control-click a row for commands on that item. Right-click the empty part of a list for commands on the folder. ⌃Return opens the menu for the selected row. Use ↑ and ↓, then Return, or Escape to close it.
+
+**Copy Path** (⌥⌘C) puts the full path of the selected item on the clipboard.
 
 ## Open in the default app
 
-Double-click a file or macOS package, or select it and press ⌘O. **Open in default app** in Commands does the same. Ferrum checks the selected item again, then asks macOS to open it as Finder would. Opening an app or script runs it. On a folder, double-click or ⌘O enters it. Links are not opened. If no app handles that kind of file, set one in Finder with Open With.
+Double-click a file or macOS package, or select it and press ⌘O. **Open** in Commands does the same. Ferrum checks the selected item again, then asks macOS to open it as Finder would. Opening an app or script runs it. On a folder, double-click or ⌘O enters it. Links are not opened. If no app handles that kind of file, set one in Finder with Open With.
 
 Return and Space show the built-in preview for files instead.
 
@@ -66,7 +74,7 @@ Return and Space show the built-in preview for files instead.
 
 Select a regular file and press Space or Return. Space or Escape closes the preview and keeps your place. Ferrum shows the first 64 KiB of UTF-8 text or a still preview of PNG, JPEG, GIF and WebP images. Image limits are 16 MiB, 16 megapixels and 8192 pixels per side. Ferrum skips symlinks and checks the selected file again before loading.
 
-Press ⌘Y or choose **Quick Look selection** from Commands to open a separate macOS Quick Look window for a file or folder. Ferrum uses the system `qlmanage -p` command and allows one Quick Look session per tab. Close the system window before previewing another item in that tab. Space still uses Ferrum’s built-in preview.
+Press ⌘Y or choose **Quick Look** from Commands to open a separate macOS Quick Look window for a file or folder. Ferrum uses the system `qlmanage -p` command and allows one Quick Look session per tab. Close the system window before previewing another item in that tab. Space still uses Ferrum’s built-in preview.
 
 ## Git status
 
@@ -76,7 +84,7 @@ Press ⌘R to refresh the snapshot or ⌘G to hide it. Changing folders turns it
 
 ## macOS packages
 
-The graphical browser labels macOS packages such as applications as Package. Select one and use **Show contents** (⇧⌘O) to browse inside. Ordinary folder navigation and drops onto the package row leave its contents alone. Search matches the package name and skips its contents unless you start the search inside. File operations act on the entire package.
+The graphical browser labels macOS packages such as applications as Package. Select one and use **Show Package Contents** (⇧⌘O) to browse inside. Ordinary folder navigation and drops onto the package row leave its contents alone. Search matches the package name and skips its contents unless you start the search inside. File operations act on the entire package.
 
 ## Drag and drop
 
@@ -113,7 +121,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs` and background scheduling in `src/scan.rs`. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, palette, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

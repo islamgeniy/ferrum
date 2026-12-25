@@ -1,6 +1,6 @@
 use super::*;
 use ferrum::operations::Operation;
-use gpui::{Keystroke, PathPromptOptions, PromptLevel};
+use gpui::{PathPromptOptions, PromptLevel};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
 use objc2_foundation::{NSSize, NSString};
@@ -16,21 +16,6 @@ pub(super) enum Edit {
 }
 
 impl Edit {
-    pub(super) fn shortcut(key: &Keystroke) -> Option<Self> {
-        if !key.modifiers.platform {
-            return None;
-        }
-        Some(match key.key.as_str() {
-            "n" if key.modifiers.shift => Self::Folder,
-            "n" => Self::File,
-            "enter" => Self::Rename,
-            "d" => Self::Copy,
-            "m" if key.modifiers.shift => Self::Move,
-            "backspace" => Self::Trash,
-            _ => return None,
-        })
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::File => "New file",
@@ -122,11 +107,12 @@ fn name_dialog(edit: Edit, initial: &str) -> io::Result<Option<String>> {
 }
 
 impl Explorer {
-    pub(super) fn edit_bar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_item = self
-            .browser
-            .current()
-            .is_some_and(|b| self.selected < b.entries().len());
+    pub(super) fn edit_bar(
+        &self,
+        compact: bool,
+        state: &commands::State,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut bar = div()
             .flex()
             .flex_wrap()
@@ -135,15 +121,15 @@ impl Explorer {
             .py_1()
             .border_b_1()
             .border_color(rgb(0xe0e2ec));
-        for (edit, hint) in [
-            (Edit::File, "⌘N"),
-            (Edit::Folder, "⇧⌘N"),
-            (Edit::Rename, "⌘↩"),
-            (Edit::Copy, "⌘D"),
-            (Edit::Move, "⇧⌘M"),
-            (Edit::Trash, "⌘⌫"),
+        for (edit, id) in [
+            (Edit::File, Id::NewFile),
+            (Edit::Folder, Id::NewFolder),
+            (Edit::Rename, Id::Rename),
+            (Edit::Copy, Id::CopyTo),
+            (Edit::Move, Id::MoveTo),
+            (Edit::Trash, Id::Trash),
         ] {
-            let disabled = self.mutations_disabled() || (!has_item && !edit.creates());
+            let disabled = id.blocked(state).is_some();
             let label = edit.label();
             bar = bar.child(
                 div()
@@ -157,13 +143,18 @@ impl Explorer {
                     .when(edit == Edit::Trash, |d| d.text_color(rgb(DANGER)))
                     .when(disabled, |d| d.opacity(0.45))
                     .when(!disabled, |d| {
-                        d.cursor_pointer().hover(|s| s.bg(rgb(PANEL))).on_click(
-                            cx.listener(move |this, _, window, cx| this.edit(edit, window, cx)),
-                        )
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(PANEL)))
+                            .on_click(Self::press(id, cx))
                     })
                     .child(label)
                     .when(!compact, |d| {
-                        d.child(div().text_color(rgb(MUTED)).text_size(px(11.)).child(hint))
+                        d.child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .text_size(px(11.))
+                                .child(id.command().shortcut()),
+                        )
                     }),
             );
         }
