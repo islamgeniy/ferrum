@@ -1,6 +1,7 @@
 """Exercise release gating without credentials, network access or a real submission."""
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -41,6 +42,24 @@ class PackagingTests(unittest.TestCase):
         for place in ["DesktopFolder", "DocumentsFolder", "DownloadsFolder", "RemovableVolumes", "NetworkVolumes"]:
             self.assertIn("Ferrum needs access", info[f"NS{place}UsageDescription"])
         self.assertEqual((info["CFBundleIdentifier"], info["CFBundleVersion"]), ("org.example.Ferrum", "1.0.0"))
+
+    def test_icon_is_in_the_bundle_before_signing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "test"
+            binary.write_bytes(b"fixture")
+            signed = []
+            def sign(tool, *args):
+                if tool == "codesign":
+                    contents = args[-1] / "Contents"
+                    info = plistlib.loads((contents / "Info.plist").read_bytes())
+                    signed.append((contents / "Resources" / info["CFBundleIconFile"]).read_bytes()[:4])
+                    raise subprocess.CalledProcessError(1, [tool])
+            with patch.object(package, "DIST", Path(folder) / "dist"), \
+                    patch.object(package, "build", return_value=(binary, "1.0.0", "arm64")), \
+                    patch.object(package, "run", side_effect=sign):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    package.package(False)
+            self.assertEqual(signed, [b"icns"])
 
     def test_failed_gatekeeper_check_leaves_no_release(self):
         with tempfile.TemporaryDirectory() as folder:

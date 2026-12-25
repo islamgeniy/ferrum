@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "target/dist"
+ICON = ROOT / "assets/Ferrum.icns"  # Drawn by scripts/icon.swift.
 
 
 def run(*args, capture=False):
@@ -54,7 +55,7 @@ def build():
 def info_plist(bundle_id, version):
     info = dict(CFBundleIdentifier=bundle_id, CFBundleName="Ferrum",
                 CFBundleExecutable="Ferrum", CFBundlePackageType="APPL",
-                CFBundleInfoDictionaryVersion="6.0",
+                CFBundleInfoDictionaryVersion="6.0", CFBundleIconFile=ICON.name,
                 CFBundleVersion=version, CFBundleShortVersionString=version,
                 LSApplicationCategoryType="public.app-category.utilities",
                 NSHighResolutionCapable=True)
@@ -108,6 +109,8 @@ def package(release):
         (contents / "MacOS").mkdir(parents=True)
         shutil.copyfile(binary, contents / "MacOS/Ferrum")
         (contents / "MacOS/Ferrum").chmod(0o755)
+        (contents / "Resources").mkdir()
+        shutil.copyfile(ICON, contents / "Resources" / ICON.name)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(bundle_id, version)))
         run("plutil", "-lint", contents / "Info.plist")
         run("codesign", "--sign", identity, "--options", "runtime",
