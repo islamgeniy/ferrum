@@ -39,7 +39,11 @@ impl Position {
         entry.is_some_and(|entry| Some(entry.inode) == self.inode)
     }
 
-    fn selection_on(&self, path: &Path) -> Option<&OsStr> {
+    pub(super) fn selected(&self) -> Option<&OsStr> {
+        self.selected.as_deref()
+    }
+
+    pub(super) fn selection_on(&self, path: &Path) -> Option<&OsStr> {
         super::selection_name(&self.path, path, self.selected.as_deref())
     }
 

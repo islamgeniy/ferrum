@@ -155,15 +155,36 @@ pub(super) fn field(
     (field, watch)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Commands,
+    Search,
+    Go,
+}
+
 impl Explorer {
+    fn overlay_kind(&self) -> Option<Kind> {
+        let open = [
+            (self.palette.is_some(), Kind::Commands),
+            (self.search.is_some(), Kind::Search),
+            (self.go.is_some(), Kind::Go),
+        ];
+        open.into_iter()
+            .find(|(open, _)| *open)
+            .map(|(_, kind)| kind)
+    }
+
     /// The field of the open overlay.
     fn overlay_field(&self) -> Option<&Entity<TextField>> {
-        let palette = self.palette.as_ref().map(|palette| &palette.field);
-        palette.or(self.search.as_ref().map(|search| &search.field))
+        match self.overlay_kind()? {
+            Kind::Commands => self.palette.as_ref().map(|palette| &palette.field),
+            Kind::Search => self.search.as_ref().map(|search| &search.field),
+            Kind::Go => self.go.as_ref().map(|go| &go.field),
+        }
     }
 
     pub(super) fn has_overlay(&self) -> bool {
-        self.overlay_field().is_some()
+        self.overlay_kind().is_some()
     }
 
     /// The list behind it gets the keys back.
@@ -172,6 +193,7 @@ impl Explorer {
             return;
         }
         self.palette = None;
+        self.go = None;
         if self.search.take().is_some() {
             self.error = None;
         }
@@ -201,42 +223,56 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(kind) = self.overlay_kind() else {
+            return false;
+        };
         let key = &event.keystroke;
         let command = commands::for_key(key).map(|command| command.id);
         let held = menu::held(event);
+        let plain = !key.modifiers.modified();
         match key.key.as_str() {
             "escape" => self.close_overlay(cx),
-            "enter" if !key.modifiers.modified() => {
-                if held {
-                } else if self.palette.is_some() {
-                    self.choose(window, cx);
-                } else {
-                    self.reveal_result(cx);
-                }
-            }
-            "up" | "down" if !key.modifiers.modified() => {
+            "enter" if plain && held => {}
+            "enter" if plain => match kind {
+                Kind::Commands => self.choose(window, cx),
+                Kind::Search => self.reveal_result(cx),
+                Kind::Go => self.accept_place(window, cx),
+            },
+            "up" | "down" if plain => {
                 let down = key.key == "down";
-                if self.palette.is_some() {
-                    self.step_palette(down, cx);
-                } else {
-                    self.step_search(down, cx);
+                match kind {
+                    Kind::Commands => self.step_palette(down, cx),
+                    Kind::Search => self.step_search(down, cx),
+                    Kind::Go => self.step_place(down, cx),
                 }
             }
+            "tab" if plain && kind == Kind::Go => self.complete_place(cx),
             _ => match command {
-                Some(id @ (Id::Search | Id::Commands)) if !held => {
-                    if self.covered() == Some(Id::Search) && id == Id::Search {
-                        if let Some(field) = self.overlay_field().cloned() {
-                            field.update(cx, |field, cx| field.select_all(cx));
-                        }
-                    } else {
-                        self.click(id, window, cx);
-                    }
+                Some(id @ (Id::Search | Id::Commands | Id::GoTo)) if !held => {
+                    self.switch_overlay(kind, id, window, cx)
                 }
-                Some(Id::Open) if self.search.is_some() && !held => self.open_result(cx),
+                Some(Id::Open) if kind == Kind::Search && !held => self.open_result(cx),
                 _ => return false,
             },
         }
         true
+    }
+
+    /// Go from one overlay to another. Search and Go to Folder share the words.
+    fn switch_overlay(&mut self, from: Kind, to: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.overlay_field().cloned();
+        if (from, to) == (Kind::Search, Id::Search) {
+            if let Some(field) = field {
+                field.update(cx, |field, cx| field.select_all(cx));
+            }
+            return;
+        }
+        let text = field.map(|field| field.read(cx).text().to_owned());
+        let text = text.filter(|_| from != Kind::Commands && to != Id::Commands);
+        self.click(to, window, cx);
+        if let (Some(text), Some(field)) = (text, self.overlay_field().cloned()) {
+            field.update(cx, |field, cx| field.set_text(&text, cx));
+        }
     }
 
     /// The open overlay, `top` below the start of the lists.
@@ -248,6 +284,10 @@ impl Explorer {
     ) -> Option<AnyElement> {
         if let Some(palette) = &self.palette {
             let parts = palette.parts(self, cx);
+            return Some(self.panel(parts, top, window, cx));
+        }
+        if let Some(go) = &self.go {
+            let parts = self.go_parts(go, cx);
             return Some(self.panel(parts, top, window, cx));
         }
         let search = self.search.as_ref()?;

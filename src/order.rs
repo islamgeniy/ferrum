@@ -62,6 +62,11 @@ pub fn set(folder: &Path, order: Order) {
     chosen.insert(folder.to_owned(), order);
 }
 
+/// Forget every order that was chosen.
+pub fn forget() {
+    CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub(crate) fn sort(entries: &mut Vec<Entry>, order: Order) {
     let names: Vec<_> = entries.iter().map(|entry| entry.name.as_os_str()).collect();
     let mut rows = names::sorted(&names);

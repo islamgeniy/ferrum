@@ -35,6 +35,7 @@ icons! {
     Ascending r#"<path d="m5 9.5 3-3 3 3"/>"#
     Descending r#"<path d="m5 6.5 3 3 3-3"/>"#
     Filter r#"<path d="M2.5 3.5h11L9.4 8.5v4.2L6.6 11.2V8.5Z"/>"#
+    Go r#"<path d="M2 12.8V4.3h4l1.4 1.5H14v2M7 11.4h6.6M11 8.8l2.6 2.6L11 14"/>"#
     Prompt r#"<path d="m5.5 4 4 4-4 4"/>"#
     File r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/>"#
     Text r#"<path d="M3.5 1.8h5.7l3.3 3.3v9.1h-9ZM9.2 1.8v3.3h3.3"/><path d="M5.7 8.2h4.6M5.7 10.8h4.6"/>"#

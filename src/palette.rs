@@ -253,17 +253,7 @@ fn heading(scope: Scope, state: &State, look: Look) -> Div {
         Scope::Folder => "This folder".into(),
         Scope::Window => "Tabs, panes and text size".into(),
     };
-    div()
-        .h(overlay::row_height(look))
-        .w_full()
-        .flex()
-        .items_end()
-        .px_2()
-        .pb(px(4.))
-        .text_size(look.headers())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(look.text2))
-        .child(div().min_w_0().truncate().child(text))
+    go::heading(text, look)
 }
 
 fn command_row(

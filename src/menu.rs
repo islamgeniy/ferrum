@@ -32,8 +32,10 @@ const VIEW: Groups = &[
     &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
     &[Id::Larger, Id::Smaller, Id::NormalSize],
     &[Id::Commands],
+    &[Id::Forget],
 ];
 const GO: Groups = &[
+    &[Id::GoTo],
     &[Id::Back, Id::Forward, Id::Up, Id::Recover],
     &[Id::Search, Id::ShowResult, Id::Terminal],
 ];

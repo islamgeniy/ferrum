@@ -216,6 +216,12 @@ impl Explorer {
         match result {
             Ok(Some(request)) => {
                 let origin = cx.weak_entity();
+                let operation = &request.operation;
+                for path in [operation.source(), operation.target()] {
+                    if let Some(folder) = path.and_then(Path::parent) {
+                        state::used(folder, cx);
+                    }
+                }
                 let started = self.work.update(cx, |w, cx| w.start(request, origin, cx));
                 self.error = started.err();
             }

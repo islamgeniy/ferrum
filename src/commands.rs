@@ -70,6 +70,7 @@ commands! {
     NewFolder   Folder "New Folder…"              ["cmd-shift-n"]          "create directory"
     Reload      Folder "Reload Folder"            ["cmd-r"]                "refresh"
     Terminal    Folder "Open Terminal Here"       []                       "shell"
+    GoTo        Folder "Go to Folder…"            ["cmd-l", "cmd-shift-g"] "jump path open"
     Back        Folder "Back"                     ["cmd-[", "cmd-left"]    "history previous"
     Forward     Folder "Forward"                  ["cmd-]", "cmd-right"]   "history next"
     Up          Folder "Enclosing Folder"         ["cmd-up"]               "parent go up"
@@ -87,6 +88,7 @@ commands! {
     ShowResult  Window "Show Last Result"         ["cmd-j"]                "copied moved created arrived"
     Split       Window "Toggle Split View"        ["cmd-\\"]               "two panes second"
     SwitchPane  Window "Switch Pane"              ["tab", "shift-tab"]     "other focus"
+    Forget      Window "Clear Remembered Folders…" []                      "history recent privacy"
     NewTab      Window "New Tab"                  ["cmd-t"]                ""
     CloseTab    Window "Close Tab"                ["cmd-w"]                ""
     NextTab     Window "Next Tab"                 ["ctrl-tab"]             ""
@@ -204,7 +206,7 @@ impl Id {
             _ if state.busy => return Some(BUSY),
             CloseTab => return None,
             // These work without a listing, to get away from a missing folder.
-            Reload | Recover => return None,
+            Reload | Recover | GoTo => return None,
             Up => return state.parent.is_none().then_some("Already at the top"),
             _ if state.folder.is_none() => {
                 return Some(if state.loading {
@@ -271,6 +273,7 @@ impl Id {
             NewFolder => format!("Ask for a name, then create a folder in {folder}"),
             Reload => format!("Read {folder} again"),
             Terminal => format!("Open Terminal in {folder}"),
+            GoTo => "Ask for a folder name or a path".into(),
             Back => format!("Go back to {}", or(&state.back, "the last folder")),
             Forward => format!("Go forward to {}", or(&state.forward, "the next folder")),
             Up => format!("Go up to {}", or(&state.parent, "the enclosing folder")),
@@ -304,6 +307,7 @@ impl Id {
             Split if state.split => "Show one pane".into(),
             Split => "Show a second pane beside this one".into(),
             SwitchPane => "Move the focus to the other pane".into(),
+            Forget => "Ask before clearing remembered folders".into(),
             NewTab => format!("Open {folder} in a new tab"),
             CloseTab => "Close this tab".into(),
             NextTab => "Show the next tab".into(),
@@ -454,6 +458,7 @@ impl Explorer {
             Id::Trash => self.edit(Edit::Trash, cx),
             Id::Filter => self.open_filter(cx),
             Id::Search => self.start_search(cx),
+            Id::GoTo => self.open_go(cx),
             Id::NewFile => self.edit(Edit::File, cx),
             Id::NewFolder => self.edit(Edit::Folder, cx),
             Id::Reload => self.act(Action::Refresh, cx),
@@ -471,6 +476,7 @@ impl Explorer {
             Id::Commands => self.toggle_palette(cx),
             Id::Split
             | Id::SwitchPane
+            | Id::Forget
             | Id::NewTab
             | Id::CloseTab
             | Id::NextTab

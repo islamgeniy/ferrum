@@ -275,8 +275,11 @@ impl Explorer {
             .flex()
             .items_center()
             .px_1()
+            .id("path")
             .text_size(SIZE)
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            // The other folders stop a click on them.
+            .on_click(cx.listener(|this, _, window, cx| this.click(Id::GoTo, window, cx)));
         for (i, (text, folder)) in crumbs.into_iter().enumerate() {
             let crumb = div().id(("crumb", i)).flex_none().px(PADDING / 2.);
             view = if i == last {
@@ -292,6 +295,7 @@ impl Explorer {
                         .text_color(rgb(look.text2))
                         .hover(|s| s.text_color(rgb(look.accent)))
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
                             this.uncover(window, cx);
                             this.act(Action::Jump(folder.clone()), cx)
                         }))

@@ -34,6 +34,8 @@ mod file_actions;
 use file_actions::Edit;
 #[path = "../git_status.rs"]
 mod git_status;
+#[path = "../go.rs"]
+mod go;
 #[path = "../history.rs"]
 mod history;
 #[path = "../icons.rs"]
@@ -51,6 +53,8 @@ mod open_app;
 mod overlay;
 #[path = "../palette.rs"]
 mod palette;
+#[path = "../places.rs"]
+mod places;
 #[path = "../preview.rs"]
 mod preview;
 #[path = "../quick_look.rs"]
@@ -61,6 +65,8 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../state.rs"]
+mod state;
 #[path = "../theme.rs"]
 mod theme;
 use theme::look;
@@ -85,6 +91,9 @@ struct Explorer {
     item_menu: Option<item_menu::ItemMenu>,
     preview: Option<preview::Preview>,
     search: Option<search_view::Search>,
+    go: Option<go::Go>,
+    /// A folder that somebody asked for by name.
+    going: Option<PathBuf>,
     history: History,
     split: bool,
     /// Tabs in this pane.
@@ -193,6 +202,8 @@ impl Explorer {
             item_menu: None,
             preview: None,
             search: None,
+            go: None,
+            going: None,
             history: History::default(),
             split: false,
             tabs: 1,
@@ -244,8 +255,12 @@ impl Explorer {
         // The menu was opened for a row that may have moved.
         self.item_menu = None;
         let reveal = self.reveal.take();
+        let going = self.going.take();
         match result {
             Err(error) => {
+                if let Some(folder) = going.filter(|_| error.kind() == io::ErrorKind::NotFound) {
+                    state::forget(&folder, cx);
+                }
                 self.history.cancel_pending();
                 self.error = Some(recovery::describe("Could not read folder", &error));
             }
@@ -258,6 +273,8 @@ impl Explorer {
                 if let Some(left) = left.filter(|left| *left != folder) {
                     let left = left.to_owned();
                     self.work.update(cx, |work, cx| work.clear_marks(&left, cx));
+                    let name = position.as_ref().and_then(|p| p.selected()?.to_str());
+                    state::set_selected(&left, name, cx);
                 }
                 let current = self.browser.current().unwrap();
                 let refresh_git = self.git.is_some() && previous_id == Some(current.directory_id);
@@ -265,8 +282,21 @@ impl Explorer {
                 self.search = None;
                 let same = position.as_ref().is_some_and(|p| p.folder() == folder);
                 let landing = history::landing_row(position.as_ref(), reveal.as_deref(), current);
+                let from_inside = position
+                    .as_ref()
+                    .is_some_and(|p| p.selection_on(&folder).is_some());
                 let restored = self.history.success(position, current, &self.scroll);
                 self.selected = restored.unwrap_or(landing);
+                if !same {
+                    state::visit(&folder, cx);
+                    // Return to the item that was selected here last time.
+                    if restored.is_none() && reveal.is_none() && !from_inside {
+                        let known = state::selected(&folder, cx).map(OsStr::new);
+                        let mut entries = self.browser.current().unwrap().entries().iter();
+                        let at = known.and_then(|known| entries.position(|e| e.name == known));
+                        self.selected = at.unwrap_or(landing);
+                    }
+                }
                 self.listing_changed(same, cx);
                 if same {
                     self.keep_row(row);
@@ -389,27 +419,42 @@ impl Explorer {
         }
     }
 
-    /// Open the folder of an item and select it there.
-    fn visit(&mut self, item: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = item.parent().map(Path::to_owned) else {
-            return;
+    /// Open a folder, or the folder of an item, in this tab. `named` is for places
+    /// that people asked for, and not for a result that Ferrum shows them.
+    fn visit(
+        &mut self,
+        visit: go::Visit,
+        named: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (folder, item) = match visit {
+            go::Visit::Open(folder) => (folder, None),
+            go::Visit::Show(item) => match item.parent().map(Path::to_owned) {
+                Some(folder) => (folder, Some(item)),
+                None => return,
+            },
         };
         self.uncover(window, cx);
         self.history.cancel_pending();
-        let hidden = self.browser.current().is_some_and(Browser::hidden);
         let opened = if self.browser.current().is_some() {
-            self.browser.revisit(folder, hidden)
+            self.browser.go(folder.clone())
         } else {
             open(folder.clone(), self.wake.clone()).map(|browser| {
                 self.browser = browser;
-                self.initial = folder;
+                self.initial = folder.clone();
             })
         };
         match opened {
             Ok(()) => {
-                self.reveal = Some(item.to_owned());
+                if named {
+                    state::used(&folder, cx);
+                    self.going = Some(folder);
+                }
+                self.reveal = item;
                 self.error = None;
                 self.notice = None;
+                self.quiet = false;
                 self.start_loading(cx);
             }
             Err(error) => self.error = Some(recovery::describe("Could not open folder", &error)),
@@ -511,7 +556,8 @@ impl Explorer {
     /// Sort this folder, now and whenever it is opened again.
     fn sort(&mut self, column: Column, cx: &mut Context<Self>) {
         if let Some(folder) = self.browser.current() {
-            order::set(folder.path(), folder.order().choose(column));
+            let (path, order) = (folder.path().to_owned(), folder.order().choose(column));
+            state::set_order(&path, order, cx);
             self.act(Action::Refresh, cx);
         }
     }
@@ -770,6 +816,8 @@ impl Explorer {
             Some(Id::Commands)
         } else if self.preview.is_some() {
             Some(Id::Preview)
+        } else if self.go.is_some() {
+            Some(Id::GoTo)
         } else {
             self.search.as_ref().map(|_| Id::Search)
         }
@@ -948,37 +996,46 @@ impl Render for Explorer {
     }
 }
 
-/// Finder starts apps in `/`. Prefer the home folder unless a path was given.
-fn start_folder(
-    argument: Option<PathBuf>,
-    current: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> PathBuf {
-    argument.unwrap_or_else(|| match current {
-        Some(folder) if folder != Path::new("/") => folder,
-        _ => home.unwrap_or_else(|| PathBuf::from("/")),
-    })
+/// The folder that somebody chose on the command line, or None to go on where
+/// they left off. Finder starts apps in `/`.
+fn start_folder(argument: Option<PathBuf>, current: Option<PathBuf>) -> Option<PathBuf> {
+    argument.or(current.filter(|folder| folder != Path::new("/")))
 }
 
 fn main() {
     #[cfg(feature = "benchmark")]
     benchmark::start();
-    let initial = start_folder(
+    let chosen = start_folder(
         std::env::args_os().nth(1).map(PathBuf::from),
         std::env::current_dir().ok(),
-        std::env::home_dir(),
     );
-    // New downloads are what people look for there. The path is not opened, so
-    // macOS does not ask for access yet.
-    if let Some(home) = std::env::home_dir().and_then(|home| home.canonicalize().ok()) {
-        order::set(&home.join("Downloads"), Order::new(Column::Modified));
-    }
+    let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
     Application::new()
         .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
             cx.on_window_closed(|cx| cx.quit()).detach();
             menu::install(cx);
-            let bounds = Bounds::centered(None, size(px(860.), px(570.)), cx);
+            let file = home.as_deref().map(state::file);
+            // A benchmark opens folders that are gone a moment later.
+            let file = file.filter(|_| !cfg!(feature = "benchmark"));
+            let problem = state::start(file, home.as_deref(), cx);
+            theme::set_step(state::get(cx).text, cx);
+            let (width, height) = state::get(cx).window.unwrap_or((860., 570.));
+            let screen = cx.primary_display().map(|display| display.bounds().size);
+            let fit = |saved: f32, least: f32, most: Option<Pixels>| {
+                let most = most.map_or(f32::MAX, f32::from);
+                px(saved.min(most).max(least))
+            };
+            let window = size(
+                fit(width, 480., screen.map(|screen| screen.width)),
+                fit(height, 320., screen.map(|screen| screen.height)),
+            );
+            let layout = match chosen {
+                Some(folder) => state::Layout::one(folder),
+                None => state::get(cx).layout.clone(),
+            };
+            let layout = layout.or_home(home.as_deref());
+            let bounds = Bounds::centered(None, window, cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -987,7 +1044,7 @@ fn main() {
                 },
                 move |window, cx| {
                     theme::set_appearance(window.appearance(), cx);
-                    cx.new(|cx| workspace::Workspace::new(initial, window, cx))
+                    cx.new(|cx| workspace::Workspace::new(layout, problem, window, cx))
                 },
             )
             .expect("Cannot open Ferrum window");
@@ -1001,15 +1058,13 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
-    fn starts_at_home_only_when_launched_without_a_folder() {
+    fn goes_on_where_people_left_off_unless_a_folder_was_chosen() {
         let path = |p: &str| Some(PathBuf::from(p));
-        let start = |argument, current| start_folder(argument, current, path("/Users/me"));
-        assert_eq!(start(None, path("/")), Path::new("/Users/me"));
-        assert_eq!(start(None, None), Path::new("/Users/me"));
-        assert_eq!(start(None, path("/tmp")), Path::new("/tmp"));
-        assert_eq!(start(path("/"), path("/")), Path::new("/"));
-        assert_eq!(start(path("."), path("/")), Path::new("."));
-        assert_eq!(start_folder(None, path("/"), None), Path::new("/"));
+        assert_eq!(start_folder(None, path("/")), None);
+        assert_eq!(start_folder(None, None), None);
+        assert_eq!(start_folder(None, path("/tmp")), path("/tmp"));
+        assert_eq!(start_folder(path("/"), path("/")), path("/"));
+        assert_eq!(start_folder(path("."), path("/")), path("."));
     }
     #[test]
     fn restores_native_child_on_ascent_and_preserves_selection_on_refresh() {

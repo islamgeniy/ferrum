@@ -238,6 +238,14 @@ impl TextField {
         cx.notify();
     }
 
+    /// Replace everything, with the cursor at the end.
+    pub(super) fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.line.marked = None;
+        self.line.select_all();
+        self.line.insert(None, text);
+        self.changed(cx);
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.line.marked = None;
         self.line.select_all();

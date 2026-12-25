@@ -152,20 +152,22 @@ pub(super) fn hints(split: bool, width: f32) -> Vec<(Id, &'static str)> {
             (Id::CopyTo, "Copy"),
             (Id::MoveTo, "Move"),
             (Id::Split, "One pane"),
-            (Id::Search, "Search"),
+            (Id::GoTo, "Go to folder"),
             (Id::Commands, "Commands"),
         ]
     } else {
         vec![
+            (Id::GoTo, "Go to folder"),
+            (Id::Filter, "Filter"),
             (Id::Search, "Search"),
             (Id::CopyTo, "Copy"),
-            (Id::Rename, "Rename"),
             (Id::Split, "Two panes"),
             (Id::Commands, "Commands"),
         ]
     };
     if width < 540. {
-        hints.drain(1..3);
+        hints.remove(3);
+        hints.remove(1);
     }
     if width >= 740. {
         hints.push((Id::CopyPath, "Copy path"));
@@ -272,7 +274,7 @@ mod tests {
                 assert!(hints
                     .iter()
                     .all(|(id, _)| !id.command().shortcut().is_empty()));
-                assert!(hints.len() <= if width < 540. { 3 } else { 6 });
+                assert!(hints.len() <= if width < 540. { 4 } else { 7 });
                 assert!(hints.iter().any(|(id, _)| *id == Id::Commands));
             }
         }

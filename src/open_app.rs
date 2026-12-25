@@ -87,6 +87,9 @@ impl Explorer {
         let Some(id) = self.browser.current().map(|b| b.directory_id) else {
             return;
         };
+        if let Some(folder) = path.parent() {
+            state::used(folder, cx);
+        }
         self.error = None;
         self.notice = Some(OPENING.into());
         // macOS may verify a new app before `open` returns. Keep the tab usable.

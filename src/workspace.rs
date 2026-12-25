@@ -58,10 +58,20 @@ pub(super) struct Workspace {
     work: work::Shared,
     /// Someone closed the window while a change was running.
     closing: bool,
+    /// The panes and the size of the window as they were saved last.
+    layout: state::Layout,
+    size: (f32, f32),
 }
 
 impl Workspace {
-    pub(super) fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Open the tabs of `layout`, which has at least one. `problem` is something to
+    /// tell people first.
+    pub(super) fn new(
+        layout: state::Layout,
+        problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |v, cx| v.may_close(cx)).unwrap_or(true)
@@ -75,18 +85,67 @@ impl Workspace {
         let work = cx.new(|_| work::Work::default());
         cx.observe(&work, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&work, window, Self::finished).detach();
-        let first = Self::tab(path, &work, window, cx);
-        Self {
-            panes: vec![Pane::new(first)],
-            active: 0,
-            split: false,
+        let mut panes = Vec::new();
+        for pane in &layout.panes {
+            let tabs = pane.folders.iter();
+            let tabs = tabs.map(|folder| Self::tab(folder.clone(), &work, window, cx));
+            panes.push(Pane {
+                tabs: tabs.collect(),
+                active: pane.active,
+            });
+        }
+        let mut this = Self {
+            panes,
+            active: layout.active,
+            split: layout.split,
             title: String::new(),
             hints: false,
-            knows_hints: false,
+            knows_hints: state::get(cx).hints,
             hold: None,
             work,
             closing: false,
+            layout,
+            size: (0., 0.),
+        };
+        this.focus(this.active, window, cx);
+        let tab = this.panes[this.active].current();
+        tab.update(cx, |tab, _| tab.error = problem);
+        this
+    }
+
+    /// Save which folders are open, so that the next launch goes on from here.
+    fn remember(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let panes = self.panes.iter().map(|pane| state::Tabs {
+            folders: pane
+                .tabs
+                .iter()
+                .map(|tab| tab.read(cx).path().to_owned())
+                .collect(),
+            active: pane.active,
+        });
+        let layout = state::Layout {
+            panes: panes.collect(),
+            active: self.active,
+            split: self.split,
+        };
+        let view = window.viewport_size();
+        let size = (f32::from(view.width), f32::from(view.height));
+        if (&layout, size) == (&self.layout, self.size) {
+            return;
         }
+        self.layout = layout.clone();
+        self.size = size;
+        // This runs while the window is drawn. Tell others afterwards.
+        cx.defer(move |cx| {
+            state::change(cx, |saved| {
+                saved.window = Some(size);
+                // JSON holds text. A path that is not text would spoil the file.
+                let folders = layout.panes.iter().flat_map(|pane| &pane.folders);
+                if folders.into_iter().all(|folder| folder.to_str().is_some()) {
+                    saved.layout = layout;
+                }
+            })
+        });
     }
 
     fn tab(
@@ -173,7 +232,9 @@ impl Workspace {
         }
         if window.viewport_size().width < look(cx).wide(600.) {
             let tab = self.panes[here].current().clone();
-            return tab.update(cx, |view, cx| view.visit(&item, window, cx));
+            return tab.update(cx, |view, cx| {
+                view.visit(go::Visit::Show(item.clone()), false, window, cx)
+            });
         }
         let there = if self.panes.len() == 1 {
             let folder = item.parent().unwrap_or(&item).to_owned();
@@ -183,7 +244,9 @@ impl Workspace {
             here
         } else {
             let tab = self.panes[1 - here].current().clone();
-            tab.update(cx, |view, cx| view.visit(&item, window, cx));
+            tab.update(cx, |view, cx| {
+                view.visit(go::Visit::Show(item.clone()), false, window, cx)
+            });
             here
         };
         self.split = true;
@@ -291,6 +354,7 @@ impl Workspace {
                 self.focus(side, window, cx);
             }
             Id::ShowResult => self.show_result(window, cx),
+            Id::Forget => self.forget(window, cx),
             Id::Larger => self.resize(look(cx).step + 1, cx),
             Id::Smaller => self.resize(look(cx).step.saturating_sub(1), cx),
             Id::NormalSize => self.resize(0, cx),
@@ -298,8 +362,36 @@ impl Workspace {
         }
     }
 
+    /// Ask, then forget the folders that were opened. Pinned folders stay.
+    fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Clear remembered folders?",
+            Some("Go to Folder and Recent start empty. Pinned folders and your files stay."),
+            &["Cancel", "Clear"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+                state::clear(home.as_deref(), cx);
+                let tab = this.panes[this.active].current().clone();
+                tab.update(cx, |tab, cx| {
+                    tab.notice = Some("Remembered folders cleared".into());
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     fn resize(&mut self, step: usize, cx: &mut Context<Self>) {
         let ratio = theme::set_step(step, cx);
+        let step = look(cx).step;
+        state::change(cx, |saved| saved.text = step);
         for tab in self.panes.iter().flat_map(|p| &p.tabs) {
             tab.update(cx, |view, cx| view.rescale(ratio, cx));
         }
@@ -325,6 +417,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.hints = true;
                 this.knows_hints = true;
+                state::change(cx, |saved| saved.hints = true);
                 cx.notify();
             });
         }));
@@ -799,6 +892,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.remember(window, cx);
         let look = look(cx);
         let view = self.panes[self.active].current().read(cx);
         let title = commands::folder_name(view.path());
