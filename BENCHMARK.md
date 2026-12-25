@@ -1,5 +1,24 @@
 # Ferrum • 100,000 entries
 
+## v0.6 scrolling recheck
+
+On December 25, 2026, two more local runs on the same Mac and toolchain also recorded window visibility and a 10 ms heartbeat on the main thread. The code was [9d6a43c](https://github.com/islamgeniy/ferrum/commit/9d6a43c) with that instrumentation added. The one-minute load average was 7.3 before the first run and 6.4 before the second, on 8 cores. All timings are in milliseconds.
+
+| Measurement | Launch 1 | Refresh 1 | Launch 2 | Refresh 2 |
+| --- | ---: | ---: | ---: | ---: |
+| First row construction | 232.894 | 82.456 | 254.142 | 83.069 |
+| Median scrolling interval | 16.665 | 16.666 | 16.668 | 16.663 |
+| 95th percentile interval | 17.785 | 17.487 | 17.689 | 17.380 |
+| Longest interval | 35.082 | 17.987 | 26.733 | 17.698 |
+| Longest main thread gap | 36.257 | 16.886 | 20.225 | 17.607 |
+| Intervals with a hidden window | 0 | 0 | 0 | 0 |
+
+Maximum resident memory was 114.5 MiB and 114.8 MiB. Peak memory footprint was 113.0 MiB and 113.3 MiB.
+
+**The 10 second intervals.** They did not recur in any run with the window visible. GPUI stops requesting frames while macOS reports the window as fully covered, and the first affected run used 2.3 seconds of CPU time in 17.3 seconds. A covered window is therefore the likely cause. The earlier runs did not record visibility, so this cannot be confirmed for them. Hiding the window on purpose for 3 seconds produced the same kind of gap, which the benchmark now reports separately.
+
+**Under load.** Runs right after a build, with the load average near 17, had intervals of up to 123 ms with matching main thread gaps. Expect dropped frames on a busy Mac.
+
 ## v0.6 distribution check
 
 On December 25, 2026, two local runs of [9a991c7](https://github.com/islamgeniy/ferrum/commit/9a991c7) used Mac15,12, Apple M3, 8 GiB RAM, macOS 27.2.1 (26B131), Rust 1.100.1 and GPUI 0.2.2. Each process opened a fresh 100,000-file folder, scrolled, refreshed and scrolled again. The window measured 860 × 570 points. All timings below are in milliseconds.
@@ -16,7 +35,7 @@ On December 25, 2026, two local runs of [9a991c7](https://github.com/islamgeniy/
 
 Maximum resident memory across each pair was 124.25 MiB and 115.25 MiB respectively. Peak memory footprint was 114.8 MiB and 113.7 MiB.
 
-**Open performance question.** The two longest intervals were over 10 seconds. These wall-clock gaps between application renders include periods when macOS may pause frame delivery. The measurement cannot distinguish application stalls from scheduling or window visibility changes. Recheck in a continuously visible window with a trace before drawing conclusions about worst-case scrolling.
+The two longest intervals, over 10 seconds, are explained below.
 
 ## v0.1 baseline
 
@@ -36,8 +55,10 @@ Across both passes the process peaked at 104,579,072 bytes of resident memory (9
 
 ## Reproduce
 
-Run `python3 scripts/benchmark.py` from the repository on macOS with Rust and Command Line Tools installed. Keep the window visible and leave it untouched until it closes. The script builds the release binary, creates 100,000 empty files in a fresh temporary folder in seeded random order, measures the GUI with `/usr/bin/time -l`, and removes the fixture.
+Run `python3 scripts/benchmark.py` from the repository on macOS with Rust and Command Line Tools installed. Let other work finish first. Keep the window uncovered and leave it untouched until it closes. The script gives up after 60 seconds without a result. The script builds the release binary, creates 100,000 empty files in a fresh temporary folder in seeded random order, measures the GUI with `/usr/bin/time -l`, and removes the fixture.
 
 The first pass starts at entry to main in a new process. The second starts when the same window requests a refresh. File creation can warm filesystem caches. Neither pass flushes the operating system cache. For the v0.1 baseline only one pair of passes was measured, so the slower warm scan alone does not establish a regression.
 
 First row measures when GPUI first requests a nonempty row range for layout. Physical display latency is outside this measurement. Each pass scrolls four rows per frame for 180 intervals measured between application renders. GPU presentation times are not measured.
+
+Each `phase` line ends with three diagnostics. `main_thread_gap_ms` is the longest wait between heartbeats while the window was visible. A value close to `max_ms` means the main thread was held up, by Ferrum or by other processes. `hidden_gaps` and `hidden_ms` count the intervals in which the window was covered. Those are left out of the frame times.
