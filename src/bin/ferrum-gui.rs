@@ -44,6 +44,8 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../trash_dialog.rs"]
+mod trash_dialog;
 #[path = "../workspace.rs"]
 mod workspace;
 use history::{Direction, History};

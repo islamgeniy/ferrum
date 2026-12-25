@@ -1,6 +1,6 @@
 use super::*;
 use ferrum::operations::Operation;
-use gpui::{PathPromptOptions, PromptLevel};
+use gpui::PathPromptOptions;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSTextField};
 use objc2_foundation::{NSSize, NSString};
@@ -161,7 +161,7 @@ impl Explorer {
         bar
     }
 
-    pub(super) fn edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
         if self.mutations_disabled() {
             return;
         }
@@ -189,15 +189,6 @@ impl Explorer {
                 prompt: Some(edit.label().into()),
             })
         });
-        let trash = (edit == Edit::Trash).then(|| {
-            window.prompt(
-                PromptLevel::Warning,
-                "Move this item to Trash?",
-                Some(&display(source.as_os_str())),
-                &["Cancel", "Move to Trash"],
-                cx,
-            )
-        });
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = async {
@@ -208,8 +199,9 @@ impl Explorer {
                         .map_err(|e| io::Error::other(e.to_string()))?
                         .and_then(|paths| paths.into_iter().next())
                         .map(|folder| folder.join(source.file_name().unwrap()))
-                } else if let Some(prompt) = trash {
-                    (prompt.await.ok() == Some(1)).then_some(source)
+                } else if edit == Edit::Trash {
+                    let answer = trash_dialog::ask(&display(source.as_os_str()))?;
+                    (answer.recv().await == Ok(true)).then_some(source)
                 } else {
                     let name = source.file_name().and_then(OsStr::to_str).unwrap_or("");
                     name_dialog(edit, name)?.map(|name| selection.directory.join(name))
