@@ -1,8 +1,15 @@
 //! What there is to see of the selected item: its content and the facts below it.
 //! The preview in a pane shows this, and so does a second pane that follows.
-use super::{commands::Kind, theme::Look, *};
+use super::{
+    commands::Kind,
+    documents::{self, Way},
+    native::{self, Show},
+    sheets::{self, Row, Table},
+    theme::Look,
+    *,
+};
 use gpui::{img, relative, Div, RenderImage, SharedString, Task};
-use image::{Frame, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -23,10 +30,33 @@ pub(super) const PAUSE: Duration = Duration::from_millis(120);
 const DATALESS: u32 = 0x4000_0000;
 const TEXT_BYTES: usize = 64 * 1024;
 const IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const PICTURE_BYTES: usize = 32 * 1024 * 1024;
+const TABLE_BYTES: usize = 1024 * 1024;
+const LETTER_BYTES: usize = 256 * 1024;
 
 enum Content {
+    /// Whether there is more of it than is shown.
     Text(SharedString, bool),
+    /// The words of a document, which are not code.
+    Letter(SharedString, bool),
     Image(Arc<RenderImage>, u32, u32),
+    /// What macOS drew. Its size says nothing about the file.
+    Picture(Arc<RenderImage>),
+    Table(Arc<Table>),
+    /// macOS shows it in a view of its own.
+    Native(Show),
+    /// The first pages, and how many there are.
+    Pages(Vec<Arc<RenderImage>>, usize),
+}
+
+impl Content {
+    fn images(self) -> Vec<Arc<RenderImage>> {
+        match self {
+            Self::Image(image, ..) | Self::Picture(image) => vec![image],
+            Self::Pages(images, _) => images,
+            Self::Text(..) | Self::Letter(..) | Self::Table(_) | Self::Native(_) => Vec::new(),
+        }
+    }
 }
 
 const NO_PREVIEW: &str = "No built-in preview for this file";
@@ -58,6 +88,60 @@ fn read(path: &Path, directory: (u64, u64), inode: u64) -> io::Result<Content> {
     if meta.st_flags() & DATALESS != 0 {
         return Err(unsupported("This file is in iCloud and not on this Mac"));
     }
+    let shown = match documents::way(path.file_name().unwrap_or_default()) {
+        Way::Plain => read_plain(file, path),
+        Way::Workbook => sheets::workbook(io::BufReader::new(file)).map(table),
+        Way::Separated { tabs } => {
+            let mut bytes = Vec::new();
+            file.take(TABLE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            text(&bytes, TABLE_BYTES).map(|(text, cut)| {
+                let mut found = sheets::separated(&text, tabs);
+                found.cut |= cut;
+                table(found)
+            })
+        }
+        Way::Movie => Ok(Content::Native(Show::Movie(path.to_owned()))),
+        Way::Foreign => Err(unsupported("macOS cannot play this type of file")),
+        Way::Page => documents::web(path).and_then(|page| match page {
+            Some(page) => Ok(Content::Native(Show::Page(Arc::new(page)))),
+            None => drawn(path),
+        }),
+        Way::Letter => documents::letter(path, LETTER_BYTES)
+            .and_then(|bytes| text(&bytes, LETTER_BYTES))
+            .map(|(text, cut)| Content::Letter(text.into(), cut)),
+        Way::Pdf => documents::pdf(path).map(|pdf| {
+            let pages = pdf.pages.into_iter().filter_map(|page| {
+                let pixels = RgbaImage::from_raw(page.width, page.height, page.pixels)?;
+                Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+            });
+            Content::Pages(pages.collect(), pdf.count)
+        }),
+        Way::Picture => drawn(path),
+    };
+    // The tools of macOS open the path again. It has to be the same file still.
+    let after = fs::symlink_metadata(path)?;
+    if (after.dev(), after.ino()) != (meta.dev(), meta.ino()) {
+        return Err(io::Error::other(
+            "Selection changed. Reload the folder and try again.",
+        ));
+    }
+    shown
+}
+
+fn table(table: Table) -> Content {
+    Content::Table(Arc::new(table))
+}
+
+/// Ask macOS for a picture.
+fn drawn(path: &Path) -> io::Result<Content> {
+    let png = documents::picture(path, PICTURE_BYTES)?.ok_or_else(|| unsupported(NO_PREVIEW))?;
+    match decode(&png, ImageFormat::Png)? {
+        Content::Image(image, ..) => Ok(Content::Picture(image)),
+        other => Ok(other),
+    }
+}
+
+fn read_plain(file: File, path: &Path) -> io::Result<Content> {
     let mut bytes = Vec::new();
     let mut stream = file;
     stream
@@ -74,16 +158,22 @@ fn read(path: &Path, directory: (u64, u64), inode: u64) -> io::Result<Content> {
         let remaining = IMAGE_BYTES + 1 - bytes.len();
         stream.take(remaining as u64).read_to_end(&mut bytes)?;
         if bytes.len() > IMAGE_BYTES {
-            return Err(unsupported("This image is larger than 16 MB"));
+            return drawn(path);
         }
-        return decode(&bytes, format);
+        return match decode(&bytes, format) {
+            // Too large for here, but macOS can make it smaller.
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => drawn(path),
+            decoded => decoded,
+        };
     }
-    text(&bytes)
+    text(&bytes, TEXT_BYTES)
+        .map(|(text, cut)| Content::Text(text.replace('\t', "    ").into(), cut))
 }
 
-fn text(bytes: &[u8]) -> io::Result<Content> {
-    let cut = bytes.len() > TEXT_BYTES;
-    let prefix = &bytes[..bytes.len().min(TEXT_BYTES)];
+/// Text that can be shown, and whether it goes on after `limit` bytes.
+fn text(bytes: &[u8], limit: usize) -> io::Result<(String, bool)> {
+    let cut = bytes.len() > limit;
+    let prefix = &bytes[..bytes.len().min(limit)];
     let value = match std::str::from_utf8(prefix) {
         Ok(value) => value,
         Err(e) if cut && e.error_len().is_none() => {
@@ -93,14 +183,11 @@ fn text(bytes: &[u8]) -> io::Result<Content> {
     };
     if value
         .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}'))
     {
         return Err(unsupported(NO_PREVIEW));
     }
-    Ok(Content::Text(
-        value.replace("\r\n", "\n").replace('\t', "    ").into(),
-        cut,
-    ))
+    Ok((value.replace("\r\n", "\n"), cut))
 }
 
 fn decode(bytes: &[u8], format: ImageFormat) -> io::Result<Content> {
@@ -117,7 +204,12 @@ fn decode(bytes: &[u8], format: ImageFormat) -> io::Result<Content> {
     limits.max_image_height = Some(8192);
     let mut decoder = reader();
     decoder.limits(limits);
-    let mut image = decoder.decode().map_err(io::Error::other)?;
+    let mut decoder = decoder.into_decoder().map_err(io::Error::other)?;
+    // A phone that was held upright only notes that in the file.
+    let turned = decoder.orientation().map_err(io::Error::other)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    image.apply_orientation(turned);
+    let (width, height) = (image.width(), image.height());
     if width.max(height) > 2048 {
         image = image.thumbnail(2048, 2048);
     }
@@ -145,6 +237,8 @@ pub(super) struct Subject {
     label: String,
     size: Option<u64>,
     modified: Option<i64>,
+    created: Option<i64>,
+    added: Option<i64>,
     /// Files whose names start with a dot count too.
     pub(super) hidden: bool,
 }
@@ -163,6 +257,8 @@ impl Subject {
             label: entry.label().into_owned(),
             size: entry.size,
             modified: entry.modified,
+            created: entry.created,
+            added: entry.added,
             hidden: folder.hidden(),
         })
     }
@@ -221,6 +317,14 @@ fn report(subject: &Subject, count: bool) -> Report {
     }
 }
 
+/// Where the drag of an edge began, and how large the preview was then.
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    from: gpui::Point<Pixels>,
+    size: gpui::Size<Pixels>,
+    beside: bool,
+}
+
 /// The selected item as it is on screen, while the next one may be loading.
 #[derive(Default)]
 pub(super) struct Glance {
@@ -233,6 +337,7 @@ pub(super) struct Glance {
     late: bool,
     load: Option<Task<()>>,
     slow: Option<Task<()>>,
+    native: native::Slot,
 }
 
 impl Glance {
@@ -316,9 +421,12 @@ impl Glance {
 
     /// GPUI keeps a picture in memory until it is told to let go.
     fn forget_image(&mut self, cx: &mut App) {
+        self.native.clear();
         if let Some((_, report)) = self.shown.take() {
-            if let Some(Ok(Content::Image(image, ..))) = report.content {
-                cx.drop_image(image, None);
+            if let Some(Ok(content)) = report.content {
+                for image in content.images() {
+                    cx.drop_image(image, None);
+                }
             }
         }
     }
@@ -338,6 +446,32 @@ impl Glance {
         let report = self.shown.as_ref().filter(|_| !self.late);
         match report.and_then(|(_, report)| report.content.as_ref()) {
             Some(Ok(Content::Text(_, true))) => "First 64 KB".into(),
+            Some(Ok(Content::Letter(_, cut))) => {
+                if *cut {
+                    "First part of the text, without its layout".into()
+                } else {
+                    "Text without its layout".into()
+                }
+            }
+            Some(Ok(Content::Picture(_))) => "Picture by macOS".into(),
+            Some(Ok(Content::Pages(pages, count))) if pages.len() < *count => {
+                format!("First {} of {} pages", pages.len(), bar::grouped(*count))
+            }
+            Some(Ok(Content::Pages(_, 1))) => "1 page".into(),
+            Some(Ok(Content::Pages(_, count))) => format!("{count} pages"),
+            Some(Ok(Content::Table(table))) => {
+                let sheets = match table.sheets {
+                    0 | 1 => String::new(),
+                    count => format!("{count} sheets"),
+                };
+                match (table.cut, sheets.is_empty()) {
+                    (false, _) => sheets,
+                    (true, true) => format!("First {} rows", bar::grouped(sheets::ROWS)),
+                    (true, false) => {
+                        format!("{sheets}, first {} rows", bar::grouped(sheets::ROWS))
+                    }
+                }
+            }
             Some(Ok(Content::Image(_, width, height))) => format!("{width} × {height}"),
             _ => String::new(),
         }
@@ -354,7 +488,7 @@ impl Glance {
             };
         };
         match &report.content {
-            Some(Ok(Content::Image(image, ..))) => div()
+            Some(Ok(Content::Image(image, ..) | Content::Picture(image))) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -364,7 +498,63 @@ impl Glance {
                 .overflow_hidden()
                 .bg(rgb(look.chrome))
                 .child(img(image.clone()).size_full()),
-            Some(Ok(Content::Text(text, _))) if text.is_empty() => empty("Empty file".into(), ""),
+            Some(Ok(Content::Text(text, _) | Content::Letter(text, _)))
+                if text.trim().is_empty() =>
+            {
+                empty("Empty file".into(), "")
+            }
+            Some(Ok(Content::Table(table))) if table.rows.is_empty() => {
+                empty("Empty table".into(), "")
+            }
+            Some(Ok(Content::Pages(pages, _))) if pages.is_empty() => {
+                empty("This PDF has no pages".into(), "")
+            }
+            Some(Ok(Content::Native(show))) => div()
+                .flex_1()
+                .min_h_0()
+                .bg(rgb(look.chrome))
+                .child(self.native.element(show.clone())),
+            Some(Ok(Content::Table(table))) => table_view(table.clone(), subject.inode, look),
+            Some(Ok(Content::Pages(pages, _))) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(rgb(look.chrome))
+                .child(
+                    div()
+                        .id(("pages", subject.inode))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_3()
+                        .children(pages.iter().map(|page| {
+                            // An image that only knows its width would take its
+                            // own height, and leave the page out of view.
+                            let size = page.size(0);
+                            let shape = size.width.0 as f32 / size.height.0 as f32;
+                            let mut sheet = div()
+                                .w_full()
+                                .mb_3()
+                                .border_1()
+                                .border_color(rgb(look.separator))
+                                .child(img(page.clone()).size_full());
+                            sheet.style().aspect_ratio = Some(shape);
+                            sheet
+                        })),
+                ),
+            Some(Ok(Content::Letter(text, _))) => div().flex_1().min_h_0().flex().flex_col().child(
+                div()
+                    .id(("letter", subject.inode))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .text_size(look.names())
+                    .line_height(look.names() * 1.5)
+                    .child(text.clone()),
+            ),
             Some(Ok(Content::Text(text, _))) => div().flex_1().min_h_0().flex().flex_col().child(
                 div()
                     // Another file starts at its top.
@@ -394,25 +584,35 @@ impl Glance {
 
     /// The whole name and what is known about the item. `inside` is for a folder
     /// whose items somebody else has counted.
-    pub(super) fn facts(&self, inside: Option<String>, look: Look) -> Option<Div> {
+    /// `brief` leaves out what matters least, where there is little room.
+    pub(super) fn facts(&self, inside: Option<String>, brief: bool, look: Look) -> Option<Div> {
         let (subject, report) = self.shown.as_ref().filter(|_| !self.late)?;
         let clock = Clock::now();
         let date = |time: i64| clock.say(time, false);
         let first = match (subject.kind, subject.size) {
-            (Kind::File, Some(size)) => Some((
-                "Size",
-                format!("{} · {}", columns::bytes(size), subject.label),
-            )),
+            (Kind::File, Some(size)) => Some(("Size", columns::bytes(size))),
             (Kind::Folder, _) => {
                 let inside = inside.or_else(|| report.inside.clone());
                 inside.map(|inside| ("Inside", inside))
             }
             _ => Some(("Kind", subject.label.clone())),
         };
+        let kind = (subject.kind == Kind::File).then(|| ("Kind", subject.label.clone()));
+        let home = std::env::home_dir();
+        let place = places::short(&subject.folder, home.as_deref());
+        let created = subject.created.or(report.created);
         let lines = [
+            kind,
             first,
             subject.modified.map(|time| ("Modified", date(time))),
-            report.created.map(|time| ("Created", date(time))),
+            created
+                .filter(|_| !brief)
+                .map(|time| ("Created", date(time))),
+            subject
+                .added
+                .filter(|_| !brief)
+                .map(|time| ("Added", date(time))),
+            (!brief).then_some(("Where", place)),
         ];
         let line_height = look.names() + px(5.);
         let lines = lines.into_iter().flatten().map(|(label, text)| {
@@ -454,6 +654,91 @@ impl Glance {
     }
 }
 
+/// Cells in a grid, with the letters and numbers that Excel uses.
+fn table_view(table: Arc<Table>, inode: u64, look: Look) -> Div {
+    let letter = f32::from(look.columns()) * 0.6;
+    let widths = table.widths.iter();
+    let widths: Vec<_> = widths
+        .map(|count| px((*count as f32 * letter + 18.).clamp(56., 320.)))
+        .collect();
+    let numbers = px(5. * letter + 14.);
+    let all = widths.iter().fold(numbers, |sum, width| sum + *width);
+    let height = px(look.row());
+    let cell = move |width: Pixels| {
+        div()
+            .flex_none()
+            .w(width)
+            .h_full()
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .border_r_1()
+            .border_b_1()
+            .border_color(rgb(look.separator))
+    };
+    let quiet = move |d: Div| d.bg(rgb(look.chrome)).text_color(rgb(look.text2));
+    let mut titles = div()
+        .flex()
+        .flex_none()
+        .h(height)
+        .child(quiet(cell(numbers)));
+    for (i, width) in widths.iter().enumerate() {
+        titles = titles.child(
+            quiet(cell(*width))
+                .justify_center()
+                .child(sheets::letters(i)),
+        );
+    }
+    let count = table.rows.len();
+    let rows = uniform_list("cells", count, move |range, _, _| {
+        range
+            .filter_map(|i| table.rows.get(i))
+            .map(|row| match row {
+                Row::Sheet(name) => quiet(div())
+                    .h(height)
+                    .w(all)
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(look.separator))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.clone()),
+                Row::Cells(number, cells) => {
+                    let number = quiet(cell(numbers)).justify_end().child(number.to_string());
+                    let cells = widths.iter().enumerate().map(|(i, width)| {
+                        let text = cells.get(i).cloned().unwrap_or_default();
+                        // Numbers stand under each other.
+                        let right = text.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+                            && text.trim_end_matches('%').parse::<f64>().is_ok();
+                        cell(*width).when(right, |d| d.justify_end()).child(text)
+                    });
+                    div().h(height).w(all).flex().child(number).children(cells)
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    div().flex_1().min_h_0().flex().flex_col().child(
+        div()
+            .id(("table", inode))
+            .flex_1()
+            .min_h_0()
+            .overflow_x_scroll()
+            .text_size(look.columns())
+            .child(
+                div()
+                    .w(all)
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(titles)
+                    .child(rows.flex_1().min_h_0()),
+            ),
+    )
+}
+
 impl Explorer {
     pub(super) fn file_selected(&self) -> bool {
         self.selected_entry().is_some_and(|e| e.kind.is_file())
@@ -466,6 +751,90 @@ impl Explorer {
             self.scroll_to_selected(ScrollStrategy::Center);
             cx.notify();
         }
+    }
+
+    /// The edge between the list and the preview. It can be dragged, and a
+    /// double-click puts it back.
+    pub(super) fn preview_edge(&self, beside: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = look(cx);
+        let dragged = self.preview_drag.is_some();
+        let size = self.preview_size.get();
+        let line = div()
+            .absolute()
+            .when(dragged, |d| d.bg(rgb(look.accent)))
+            .group_hover("preview-edge", |s| s.bg(rgb(look.accent)));
+        div()
+            .id("preview-edge")
+            .absolute()
+            .occlude()
+            .group("preview-edge")
+            // Most of it is on the list, because a video takes every click.
+            .map(|d| match beside {
+                true => d
+                    .top_0()
+                    .h_full()
+                    .w(px(8.))
+                    .right(size.width - px(2.))
+                    .cursor_col_resize()
+                    .child(line.top_0().h_full().w(px(2.)).left(px(5.))),
+                false => d
+                    .left_0()
+                    .w_full()
+                    .h(px(8.))
+                    .bottom(size.height - px(2.))
+                    .cursor_row_resize()
+                    .child(line.left_0().w_full().h(px(2.)).top(px(5.))),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count > 1 {
+                        this.preview_drag = None;
+                        state::change(cx, |saved| match beside {
+                            true => saved.preview_width = None,
+                            false => saved.preview_height = None,
+                        });
+                    } else {
+                        this.preview_drag = Some(Drag {
+                            from: event.position,
+                            size: this.preview_size.get(),
+                            beside,
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    pub(super) fn drag_preview(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.preview_drag else {
+            return;
+        };
+        // The button was let go outside of the window.
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.preview_drag = None;
+            return cx.notify();
+        }
+        let scale = look(cx).wide(1.);
+        let by = drag.from - event.position;
+        if drag.beside {
+            // Remember what will be on screen, not what was asked for.
+            let width = (drag.size.width + by.x) / scale;
+            let width = arrange::preview(self.width, look(cx), Some(width));
+            let width = width.map(|width| width / scale);
+            state::change(cx, |saved| saved.preview_width = width);
+        } else {
+            let most = window.viewport_size().height * 0.75;
+            let height = (drag.size.height + by.y).clamp(px(140.), most.max(px(140.)));
+            state::change(cx, |saved| saved.preview_height = Some(height / scale));
+        }
+        cx.notify();
     }
 
     pub(super) fn close_preview(&mut self, cx: &mut App) -> bool {
@@ -540,6 +909,7 @@ impl Explorer {
         let inside = remote.then(|| "Not counted on network drives".into());
         div()
             .id("preview")
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
@@ -548,11 +918,35 @@ impl Explorer {
             .border_color(rgb(look.border))
             .map(|d| match width {
                 Some(width) => d.w(width).h_full().border_l_1(),
-                None => d.w_full().h(relative(0.56)).border_t_1(),
+                None => {
+                    let height = state::get(cx).preview_height;
+                    let d = d.w_full().max_h(relative(0.8)).border_t_1();
+                    match height {
+                        Some(height) => d.h(look.wide(height)),
+                        None => d.h(relative(0.56)),
+                    }
+                }
+            })
+            .child({
+                let size = self.preview_size.clone();
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        // The border is outside of these bounds.
+                        let (mut all, border) = (bounds.size, px(1.));
+                        match width {
+                            Some(_) => all.width += border,
+                            None => all.height += border,
+                        }
+                        size.set(all)
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .size_full()
             })
             .child(header)
             .child(preview.body(look))
-            .children(preview.facts(inside, look))
+            .children(preview.facts(inside, width.is_none(), look))
     }
 }
 
@@ -566,18 +960,15 @@ mod tests {
     fn bounded_text_handles_split_unicode_and_rejects_binary() {
         let mut bytes = vec![b'a'; TEXT_BYTES - 1];
         bytes.extend("🦀".as_bytes());
-        let Content::Text(value, true) = text(&bytes).unwrap() else {
+        let (value, true) = text(&bytes, TEXT_BYTES).unwrap() else {
             panic!()
         };
         assert_eq!(value.len(), TEXT_BYTES - 1);
         // These are no failures. There is just nothing to show.
-        let binary = text(b"bad\x00data").err().unwrap();
+        let binary = text(b"bad\x00data", 99).err().unwrap();
         assert_eq!(binary.kind(), io::ErrorKind::Unsupported);
-        assert!(text(b"\xff").is_err());
-        assert!(matches!(
-            text("Привет".as_bytes()),
-            Ok(Content::Text(_, false))
-        ));
+        assert!(text(b"\xff", 99).is_err());
+        assert!(matches!(text("Привет".as_bytes(), 99), Ok((_, false))));
     }
 
     #[test]
@@ -634,6 +1025,8 @@ mod tests {
             label: String::new(),
             size: None,
             modified: None,
+            created: None,
+            added: None,
             hidden: false,
         };
         let album = subject("album", Kind::Folder);

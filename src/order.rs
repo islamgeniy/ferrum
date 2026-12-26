@@ -13,6 +13,8 @@ pub enum Column {
     Name,
     Kind,
     Modified,
+    Created,
+    Added,
     Size,
 }
 
@@ -28,7 +30,7 @@ impl Order {
     pub const fn new(column: Column) -> Self {
         Self {
             column,
-            descending: matches!(column, Column::Modified | Column::Size),
+            descending: !matches!(column, Column::Name | Column::Kind),
         }
     }
 
@@ -87,6 +89,10 @@ pub(crate) fn sort(entries: &mut Vec<Entry>, order: Order) {
         }
         (Column::Modified, false) => rows.sort_by_key(|row| entry(row).modified),
         (Column::Modified, true) => rows.sort_by_key(|row| Reverse(entry(row).modified)),
+        (Column::Created, false) => rows.sort_by_key(|row| entry(row).created),
+        (Column::Created, true) => rows.sort_by_key(|row| Reverse(entry(row).created)),
+        (Column::Added, false) => rows.sort_by_key(|row| entry(row).added),
+        (Column::Added, true) => rows.sort_by_key(|row| Reverse(entry(row).added)),
         (Column::Size, false) => rows.sort_by_key(|row| entry(row).size),
         (Column::Size, true) => rows.sort_by_key(|row| Reverse(entry(row).size)),
     }
@@ -308,6 +314,8 @@ mod tests {
             package: name.ends_with(".app"),
             size: kind.is_file().then_some(size),
             modified: Some(modified),
+            created: Some(-modified),
+            added: Some(modified),
         }
     }
 

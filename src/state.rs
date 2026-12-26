@@ -1,5 +1,6 @@
 //! What Ferrum remembers between launches: pinned folders, folders that were
 //! opened, and the window. It stays in one file on this Mac.
+use super::columns;
 use ferrum::order::{self, Column, Order};
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,15 @@ pub(super) struct Saved {
     pub(super) window: Option<(f32, f32)>,
     pub(super) layout: Layout,
     pub(super) sidebar: bool,
+    /// How wide it is with the smallest text. None until somebody drags its edge.
+    pub(super) sidebar_width: Option<f32>,
+    /// The preview beside a list and below it, in the same way.
+    pub(super) preview_width: Option<f32>,
+    pub(super) preview_height: Option<f32>,
+    /// The size of the window at the start. None for the last one.
+    pub(super) opens: Option<(f32, f32)>,
+    /// The columns that somebody turned off.
+    pub(super) columns: columns::Hidden,
     /// Step of the text size.
     pub(super) text: usize,
     /// The shortcuts in the bar have been seen.
@@ -47,6 +57,11 @@ impl Default for Saved {
             window: None,
             layout: Layout::default(),
             sidebar: true,
+            sidebar_width: None,
+            preview_width: None,
+            preview_height: None,
+            opens: None,
+            columns: Default::default(),
             text: 0,
             hints: false,
         }
@@ -78,6 +93,8 @@ enum By {
     Name,
     Kind,
     Modified,
+    Created,
+    Added,
     Size,
 }
 
@@ -88,6 +105,8 @@ impl From<Order> for Sorting {
                 Column::Name => By::Name,
                 Column::Kind => By::Kind,
                 Column::Modified => By::Modified,
+                Column::Created => By::Created,
+                Column::Added => By::Added,
                 Column::Size => By::Size,
             },
             descending: order.descending,
@@ -102,6 +121,8 @@ impl From<Sorting> for Order {
                 By::Name => Column::Name,
                 By::Kind => Column::Kind,
                 By::Modified => Column::Modified,
+                By::Created => Column::Created,
+                By::Added => Column::Added,
                 By::Size => Column::Size,
             },
             descending: sorting.descending,

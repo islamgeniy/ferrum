@@ -22,7 +22,10 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     ("Installer", &["pkg", "mpkg"]),
     ("Markdown", &["markdown", "md"]),
+    ("OpenDocument text", &["odt"]),
+    ("Pages document", &["pages"]),
     ("PDF", &["pdf"]),
+    ("Rich text", &["rtf"]),
     ("Plain text", &["log", "text", "txt"]),
     ("Presentation", &["key", "odp", "ppt", "pptx"]),
     (
@@ -45,7 +48,90 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
 ];
 
-pub(crate) fn describe(kind: FileKind, package: bool, name: &OsStr) -> Cow<'static, str> {
+/// What people look for when they search by kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Folders,
+    Images,
+    Pdfs,
+    Documents,
+    Sheets,
+    Slides,
+    Audio,
+    Video,
+    Code,
+    Archives,
+    Apps,
+}
+
+impl Group {
+    pub const ALL: [(Self, &'static str); 11] = [
+        (Self::Folders, "Folders"),
+        (Self::Images, "Images"),
+        (Self::Pdfs, "PDF"),
+        (Self::Documents, "Documents"),
+        (Self::Sheets, "Spreadsheets"),
+        (Self::Slides, "Presentations"),
+        (Self::Audio, "Audio"),
+        (Self::Video, "Video"),
+        (Self::Code, "Code and data"),
+        (Self::Archives, "Archives"),
+        (Self::Apps, "Applications"),
+    ];
+
+    pub fn title(self) -> &'static str {
+        let mut all = Self::ALL.into_iter();
+        all.find(|(group, _)| *group == self)
+            .map_or("", |(_, title)| title)
+    }
+
+    fn words(self) -> &'static [&'static str] {
+        match self {
+            Self::Folders | Self::Apps => &[],
+            Self::Images => &["Image"],
+            Self::Pdfs => &["PDF"],
+            Self::Documents => &[
+                "Word document",
+                "Pages document",
+                "OpenDocument text",
+                "Rich text",
+                "Plain text",
+                "Markdown",
+                "PDF",
+            ],
+            Self::Sheets => &["Spreadsheet"],
+            Self::Slides => &["Presentation"],
+            Self::Audio => &["Audio"],
+            Self::Video => &["Video"],
+            Self::Code => &["Source code", "Data", "Web page"],
+            Self::Archives => &["Archive", "Disk image", "Installer"],
+        }
+    }
+
+    /// How the names of these files end, without the dot.
+    pub fn endings(self) -> impl Iterator<Item = &'static str> {
+        let words = self.words();
+        let known = NAMES.iter().filter(move |(name, _)| words.contains(name));
+        known.flat_map(|(_, endings)| endings.iter().copied())
+    }
+
+    pub fn holds(self, kind: FileKind, package: bool, name: &OsStr) -> bool {
+        match self {
+            Self::Folders => kind.is_dir() && !package,
+            Self::Apps => describe(kind, package, name) == "Application",
+            // Some documents are packages, which are folders on the disk.
+            _ if kind.is_file() || package => {
+                let ending = Path::new(name).extension().and_then(OsStr::to_str);
+                let ending = ending.map(str::to_lowercase);
+                ending.is_some_and(|ending| self.endings().any(|known| known == ending))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The kind in words, such as "Image" or "Folder".
+pub fn describe(kind: FileKind, package: bool, name: &OsStr) -> Cow<'static, str> {
     let extension = || {
         Path::new(name)
             .extension()
@@ -99,6 +185,25 @@ mod tests {
             describe(FileKind::Symlink, false, OsStr::new("a.txt")),
             "Link"
         );
+    }
+
+    #[test]
+    fn groups_hold_what_their_names_say() {
+        let file = |group: Group, name: &str| group.holds(FileKind::File, false, OsStr::new(name));
+        assert!(file(Group::Pdfs, "Plan.PDF") && file(Group::Documents, "Plan.pdf"));
+        assert!(file(Group::Documents, "a.docx") && !file(Group::Documents, "a.xlsx"));
+        assert!(file(Group::Sheets, "a.csv") && !file(Group::Images, "png"));
+        let folder = |group: Group, package, name: &str| {
+            group.holds(FileKind::Directory, package, OsStr::new(name))
+        };
+        assert!(folder(Group::Folders, false, "a.png") && !folder(Group::Images, false, "a.png"));
+        assert!(folder(Group::Apps, true, "Mail.app") && !folder(Group::Folders, true, "Mail.app"));
+        assert!(folder(Group::Documents, true, "old.pages"));
+        for (group, title) in Group::ALL {
+            assert_eq!(group.title(), title);
+            let named = matches!(group, Group::Folders | Group::Apps);
+            assert_eq!(group.endings().count() == 0, named, "{title}");
+        }
     }
 
     #[test]

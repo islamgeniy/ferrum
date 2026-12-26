@@ -1088,6 +1088,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.remember(window, cx);
+        native::begin();
         let look = look(cx);
         let view = self.panes[self.active].current().read(cx);
         let title = commands::folder_name(view.path());
@@ -1147,6 +1148,14 @@ impl Render for Workspace {
             Some(view) if arrangement.docked => (Some(view), None),
             view => (None, view),
         };
+        let edge = arrangement
+            .docked
+            .then(|| self.sidebar_edge(arrangement, cx));
+        // The views of macOS are above everything that is drawn here.
+        let covered = overlay.is_some()
+            || self.sidebar.menu_open()
+            || self.all_tabs().any(|tab| tab.read(cx).menu_open())
+            || cx.has_active_drag();
         let mut body = div()
             .relative()
             .flex()
@@ -1189,9 +1198,21 @@ impl Render for Workspace {
                     .stacked
                     .then(|| self.headers(arrangement, window, cx)),
             )
-            .child(body.children(over).children(overlay))
+            .when(self.dragging_edge(), |d| {
+                d.cursor_col_resize()
+                    .on_mouse_move(cx.listener(Self::drag_edge))
+                    .capture_any_mouse_up(
+                        cx.listener(|this, _, window, cx| this.drop_edge(window, cx)),
+                    )
+            })
+            .child(body.children(edge).children(over).children(overlay))
             .child(self.bar(window, cx))
             .child(self.any_click(cx))
+            .child(
+                gpui::canvas(|_, _, _| (), move |_, (), _, _| native::end(covered))
+                    .absolute()
+                    .size_0(),
+            )
     }
 }
 

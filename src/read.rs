@@ -50,6 +50,9 @@ pub struct Item {
     /// None until it is known, and for anything but a file.
     pub size: Option<u64>,
     pub modified: Option<i64>,
+    pub created: Option<i64>,
+    /// When it came into its folder. Some volumes do not say.
+    pub added: Option<i64>,
 }
 
 /// Nanoseconds since 1970.
@@ -59,10 +62,32 @@ fn nanoseconds(seconds: i64, nanoseconds: i64) -> i64 {
         .saturating_add(nanoseconds)
 }
 
+fn since_1970(time: std::time::SystemTime) -> Option<i64> {
+    let time = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(time.as_nanos()).ok().filter(|time| *time > 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn added(_: &Path) -> Option<i64> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn added(path: &Path) -> Option<i64> {
+    bulk::added(path)
+}
+
+/// Everything about one item, wherever it is. None if it cannot be seen.
+pub fn describe(path: &Path) -> Option<Item> {
+    one(path.parent()?, path.file_name()?.to_owned()).ok()?
+}
+
 /// Links are described, never followed. An item that disappears is left out.
 fn one(folder: &Path, name: OsString) -> io::Result<Option<Item>> {
     match fs::symlink_metadata(folder.join(&name)) {
         Ok(meta) => Ok(Some(Item {
+            created: meta.created().ok().and_then(since_1970),
+            added: added(&folder.join(&name)),
             name,
             kind: meta.file_type().into(),
             inode: meta.ino(),
@@ -143,6 +168,8 @@ pub(crate) fn names(folder: &Path, keep: impl Fn(&OsStr) -> bool) -> io::Result<
                 inode: entry.ino(),
                 size: None,
                 modified: None,
+                created: None,
+                added: None,
             });
         }
     }
@@ -160,8 +187,10 @@ mod bulk {
     const ERROR: u32 = 0x2000_0000;
     const NAME: u32 = 0x1;
     const KIND: u32 = 0x8;
+    const CREATED: u32 = 0x200;
     const MODIFIED: u32 = 0x400;
     const INODE: u32 = 0x200_0000;
+    const ADDED: u32 = 0x1000_0000;
     /// The length of a file, among the file attributes.
     const SIZE: u32 = 0x200;
 
@@ -201,6 +230,12 @@ mod bulk {
             Ok(i64::from_ne_bytes(self.take()?))
         }
 
+        /// None for a date that was never set.
+        fn time(&mut self) -> io::Result<Option<i64>> {
+            let time = nanoseconds(self.i64()?, self.i64()?);
+            Ok(Some(time).filter(|time| *time > 0))
+        }
+
         /// A name is stored after the fields, at a distance from its own field.
         fn name(&mut self) -> io::Result<OsString> {
             let start = self.at;
@@ -224,7 +259,7 @@ mod bulk {
         let mut wanted = Wanted {
             count: 5,
             reserved: 0,
-            common: RETURNED | ERROR | NAME | KIND | MODIFIED | INODE,
+            common: RETURNED | ERROR | NAME | KIND | CREATED | MODIFIED | INODE | ADDED,
             volume: 0,
             directory: 0,
             file: SIZE,
@@ -296,8 +331,17 @@ mod bulk {
             5 => FileKind::Symlink,
             _ => FileKind::Other,
         };
+        // They come in the order of their bits.
+        let created = match common & CREATED {
+            0 => None,
+            _ => fields.time()?,
+        };
         let modified = nanoseconds(fields.i64()?, fields.i64()?);
         let inode = u64::from_ne_bytes(fields.take()?);
+        let added = match common & ADDED {
+            0 => None,
+            _ => fields.time()?,
+        };
         let size = if file & SIZE != 0 {
             Some(u64::from_ne_bytes(fields.take()?))
         } else {
@@ -309,7 +353,43 @@ mod bulk {
             inode,
             size: size.filter(|_| kind.is_file()),
             modified: Some(modified),
+            created,
+            added,
         }))
+    }
+
+    /// When one item came into its folder.
+    pub(super) fn added(path: &Path) -> Option<i64> {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut wanted = Wanted {
+            count: 5,
+            reserved: 0,
+            common: RETURNED | ADDED,
+            volume: 0,
+            directory: 0,
+            file: 0,
+            fork: 0,
+        };
+        let mut buffer = [0u8; 64];
+        // SAFETY: The path ends with a zero. The kernel reads one attrlist and
+        // writes at most `buffer.len()` bytes into the buffer.
+        let status = unsafe {
+            libc::getattrlist(
+                path.as_ptr(),
+                (&raw mut wanted).cast(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                libc::FSOPT_NOFOLLOW,
+            )
+        };
+        let mut fields = Fields {
+            item: &buffer,
+            at: 4,
+        };
+        let common = fields.u32().ok()?;
+        // The rest of the set of returned attributes.
+        fields.at += 16;
+        (status == 0 && common & ADDED != 0).then(|| fields.time().ok()?)?
     }
 }
 
@@ -352,6 +432,16 @@ mod tests {
         assert_eq!(find("empty").modified, Some(12_000_000_345));
         assert!(find("link").kind.is_symlink() && find("folder").kind.is_dir());
         assert_eq!((find("folder").size, find("link").size), (None, None));
+        let now = since_1970(std::time::SystemTime::now()).unwrap();
+        for item in &items {
+            for time in [item.created, item.added].into_iter().flatten() {
+                assert!(time <= now + 1_000_000_000, "{item:?}");
+            }
+        }
+        // It was made just now, whatever its other date says.
+        assert!(find("folder")
+            .created
+            .is_some_and(|time| now - time < 60_000_000_000));
 
         let shown = |name: &OsStr| !name.as_encoded_bytes().starts_with(b".");
         assert_eq!(details(&root, shown, |_| true)?.unwrap().len(), 5);

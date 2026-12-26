@@ -71,6 +71,7 @@ commands! {
     Trash       Item   "Move to Trash…"           ["cmd-backspace"]        "delete remove"
     Filter      Folder "Filter This Folder"       ["cmd-alt-f"]            "hide names narrow"
     Search      Folder "Search This Folder"       ["cmd-f"]                "find subfolders"
+    SearchMac   Folder "Search This Mac"          ["cmd-shift-f"]          "find everywhere spotlight kind pdf"
     NewFile     Folder "New File…"                ["cmd-n"]                "create"
     NewFolder   Folder "New Folder…"              ["cmd-shift-n"]          "create directory"
     Pin         Folder "Pin to Sidebar"           ["cmd-ctrl-t"]           "unpin favorite"
@@ -86,7 +87,10 @@ commands! {
     SortName     Folder "Sort by Name"            ["cmd-ctrl-1"]           "order"
     SortKind     Folder "Sort by Kind"            ["cmd-ctrl-2"]           "order type"
     SortModified Folder "Sort by Modified"        ["cmd-ctrl-5"]           "order date newest"
+    SortCreated  Folder "Sort by Date Created"    ["cmd-ctrl-7"]           "order date made"
+    SortAdded    Folder "Sort by Date Added"      ["cmd-ctrl-4"]           "order date arrived"
     SortSize     Folder "Sort by Size"            ["cmd-ctrl-6"]           "order largest"
+    Settings    Folder "Settings…"                ["cmd-,"]                "preferences options window size default"
     Larger      Window "Larger Text"              ["cmd-+", "cmd-="]       "zoom in bigger size"
     Smaller     Window "Smaller Text"             ["cmd--"]                "zoom out size"
     NormalSize  Window "Default Text Size"        ["cmd-0"]                "zoom reset"
@@ -209,6 +213,8 @@ impl Id {
             Id::SortName => Some(Column::Name),
             Id::SortKind => Some(Column::Kind),
             Id::SortModified => Some(Column::Modified),
+            Id::SortCreated => Some(Column::Created),
+            Id::SortAdded => Some(Column::Added),
             Id::SortSize => Some(Column::Size),
             _ => None,
         }
@@ -243,7 +249,7 @@ impl Id {
             _ if state.busy => return Some(BUSY),
             CloseTab => return None,
             // These work without a listing, to get away from a missing folder.
-            Reload | Recover | GoTo => return None,
+            Reload | Recover | GoTo | Settings => return None,
             Up => return state.parent.is_none().then_some("Already at the top"),
             _ if state.folder.is_none() => {
                 return Some(if state.loading {
@@ -326,6 +332,7 @@ impl Id {
             Trash => format!("Ask before moving {all} to the Trash"),
             Filter => format!("Hide names in {folder} that do not match"),
             Search => format!("Search {folder} and its subfolders"),
+            SearchMac => "Search every folder on this Mac, by name, kind or date".into(),
             NewFile => format!("Ask for a name, then create a file in {folder}"),
             NewFolder => format!("Ask for a name, then create a folder in {folder}"),
             Pin => match &state.pin {
@@ -344,7 +351,7 @@ impl Id {
             Hidden => "Show names that start with a dot".into(),
             Git if state.git => "Hide Git status".into(),
             Git => format!("Show Git status for {folder}"),
-            SortName | SortKind | SortModified | SortSize => {
+            SortName | SortKind | SortModified | SortCreated | SortAdded | SortSize => {
                 let column = self.column().unwrap_or(Column::Name);
                 let next = state
                     .order
@@ -353,6 +360,8 @@ impl Id {
                     Column::Name => ("name", "Z to A", "A to Z"),
                     Column::Kind => ("kind", "Z to A", "A to Z"),
                     Column::Modified => ("date", "newest first", "oldest first"),
+                    Column::Created => ("date created", "newest first", "oldest first"),
+                    Column::Added => ("date added", "newest first", "oldest first"),
                     Column::Size => ("size", "largest first", "smallest first"),
                 };
                 let way = if next.descending { down } else { up };
@@ -362,6 +371,7 @@ impl Id {
             Smaller => "Make text and rows smaller".into(),
             NormalSize => "Return to the default text size".into(),
             Commands => "List every command".into(),
+            Settings => "Choose how large the window is when Ferrum opens".into(),
             ShowResult => match &state.result {
                 Some((name, folder)) => format!("Select {name} in {folder}"),
                 None => "Select the last result".into(),
@@ -549,7 +559,8 @@ impl Explorer {
             Id::CopyPath => self.copy_path(cx),
             Id::Trash => self.edit(Edit::Trash, cx),
             Id::Filter => self.open_filter(cx),
-            Id::Search => self.start_search(cx),
+            Id::Search => self.start_search(false, cx),
+            Id::SearchMac => self.start_search(true, cx),
             Id::GoTo => self.open_go(cx),
             Id::Pin => self.toggle_pin(cx),
             Id::NewFile => self.edit(Edit::File, cx),
@@ -565,8 +576,11 @@ impl Explorer {
             Id::SortName => self.sort(Column::Name, cx),
             Id::SortKind => self.sort(Column::Kind, cx),
             Id::SortModified => self.sort(Column::Modified, cx),
+            Id::SortCreated => self.sort(Column::Created, cx),
+            Id::SortAdded => self.sort(Column::Added, cx),
             Id::SortSize => self.sort(Column::Size, cx),
             Id::Commands => self.toggle_palette(cx),
+            Id::Settings => self.open_settings(cx),
             Id::Split
             | Id::Follow
             | Id::SwitchPane

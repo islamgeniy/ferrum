@@ -585,6 +585,7 @@ impl Explorer {
             rows: if frame.is_some() { 7 } else { 10 },
             list,
             frame,
+            filters: None,
         }
     }
 }

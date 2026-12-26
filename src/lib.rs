@@ -3,7 +3,7 @@ pub mod operations;
 use std::os::unix::fs::MetadataExt;
 use std::{borrow::Cow, ffi::OsString, fs, io, path::PathBuf};
 
-mod kinds;
+pub mod kinds;
 pub mod matching;
 pub mod order;
 pub mod packages;
@@ -13,7 +13,7 @@ pub mod unfinished;
 use order::{Column, Order};
 #[cfg(target_os = "macos")]
 pub use read::in_open_folder;
-pub use read::{FileKind, Item};
+pub use read::{describe, FileKind, Item};
 pub use scan::BackgroundBrowser;
 use scan::Scan;
 
@@ -27,6 +27,9 @@ pub struct Entry {
     pub size: Option<u64>,
     /// Nanoseconds since 1970. None until it is known.
     pub modified: Option<i64>,
+    pub created: Option<i64>,
+    /// When it came into this folder. Some volumes do not say.
+    pub added: Option<i64>,
 }
 
 impl Entry {
@@ -68,7 +71,7 @@ impl Browser {
         }
         let order = order::of(&path);
         // Sorting by size or date has to wait for them.
-        let needed = matches!(order.column, Column::Size | Column::Modified);
+        let needed = !matches!(order.column, Column::Name | Column::Kind);
         let details = read::details(&path, shown(&path, hidden), |count| {
             needed || count <= LARGE
         })?;
@@ -86,6 +89,8 @@ impl Browser {
                 inode: item.inode,
                 size: item.size,
                 modified: item.modified,
+                created: item.created,
+                added: item.added,
             })
             .collect();
         #[cfg(feature = "benchmark")]

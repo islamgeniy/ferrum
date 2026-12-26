@@ -31,8 +31,12 @@ use columns::{Beside, Clock, Columns};
 #[path = "../commands.rs"]
 mod commands;
 use commands::{Id, Scope};
+#[path = "../documents.rs"]
+mod documents;
 #[path = "../drag_drop.rs"]
 mod drag_drop;
+#[path = "../everywhere.rs"]
+mod everywhere;
 #[path = "../field.rs"]
 mod field;
 #[path = "../file_actions.rs"]
@@ -57,6 +61,8 @@ mod menu;
 mod naming;
 #[path = "../narrow.rs"]
 mod narrow;
+#[path = "../native.rs"]
+mod native;
 #[path = "../open_app.rs"]
 mod open_app;
 #[path = "../overlay.rs"]
@@ -75,8 +81,12 @@ mod recovery;
 mod search;
 #[path = "../search_view.rs"]
 mod search_view;
+#[path = "../settings.rs"]
+mod settings;
 #[path = "../several.rs"]
 mod several;
+#[path = "../sheets.rs"]
+mod sheets;
 #[path = "../sidebar.rs"]
 mod sidebar;
 #[path = "../state.rs"]
@@ -107,7 +117,14 @@ struct Explorer {
     git: Option<git_status::Snapshot>,
     palette: Option<palette::Palette>,
     item_menu: Option<item_menu::ItemMenu>,
+    /// Where the menu that turns columns on and off is open.
+    column_menu: Option<gpui::Point<Pixels>>,
     preview: Option<preview::Glance>,
+    /// The edge of the preview, while somebody drags it.
+    preview_drag: Option<preview::Drag>,
+    /// How large the preview was when it was drawn last.
+    preview_size: std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>,
+    settings: bool,
     /// It was below the list when that was drawn last.
     below: bool,
     search: Option<search_view::Search>,
@@ -256,7 +273,11 @@ impl Explorer {
             git: None,
             palette: None,
             item_menu: None,
+            column_menu: None,
             preview: None,
+            preview_drag: None,
+            preview_size: Default::default(),
+            settings: false,
             below: false,
             search: None,
             go: None,
@@ -882,7 +903,8 @@ impl Explorer {
     /// What a preview beside the list leaves of the width of the pane.
     fn list_width(&self, cx: &App) -> Pixels {
         let preview = self.preview.as_ref();
-        let beside = preview.and_then(|_| arrange::preview(self.width, look(cx)));
+        let beside = preview
+            .and_then(|_| arrange::preview(self.width, look(cx), state::get(cx).preview_width));
         self.width - beside.unwrap_or_default()
     }
 
@@ -999,7 +1021,7 @@ impl Render for Explorer {
         let hidden = browser.is_some_and(Browser::hidden);
         let room = self.list_width(cx) / look.wide(1.);
         let sorted = browser.map_or(Column::Name, |b| b.order().column);
-        let columns = Columns::fit(room, self.git.is_some(), sorted);
+        let columns = Columns::fit(room, self.git.is_some(), sorted, state::get(cx).columns);
         let marks = browser.map(|b| self.work.read(cx).marks(b.path()));
         let beside = Beside {
             columns,
@@ -1069,12 +1091,23 @@ impl Render for Explorer {
                     ),
                 )
             });
-        let beside = arrange::preview(self.width, look);
+        let beside = arrange::preview(self.width, look, state::get(cx).preview_width);
         let preview = self.preview.as_ref();
+        let edge = preview
+            .is_some()
+            .then(|| self.preview_edge(beside.is_some(), cx));
         let preview = preview.map(|preview| self.preview_view(preview, beside, cx));
         div()
+            .relative()
             .size_full()
             .flex()
+            .when(self.preview_drag.is_some(), |d| {
+                d.on_mouse_move(cx.listener(Self::drag_preview))
+                    .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                        this.preview_drag = None;
+                        cx.notify();
+                    }))
+            })
             .when(beside.is_none(), |d| d.flex_col())
             .id(("explorer", cx.entity_id()))
             .map(|d| self.pane_drop(d, cx))
@@ -1096,6 +1129,7 @@ impl Render for Explorer {
             .text_size(look.names())
             .child(list)
             .children(preview)
+            .children(edge)
     }
 }
 
@@ -1126,7 +1160,10 @@ fn main() {
             let problem = state::start(file, home.as_deref(), cx);
             volumes::watch(cx);
             theme::set_step(state::get(cx).text, cx);
-            let (width, height) = state::get(cx).window.unwrap_or((860., 570.));
+            let (width, height) = {
+                let saved = state::get(cx);
+                saved.opens.or(saved.window).unwrap_or((860., 570.))
+            };
             let screen = cx.primary_display().map(|display| display.bounds().size);
             let fit = |saved: f32, least: f32, most: Option<Pixels>| {
                 let most = most.map_or(f32::MAX, f32::from);
