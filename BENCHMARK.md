@@ -1,5 +1,57 @@
 # Ferrum • 100,000 entries
 
+## Against what macOS uses
+
+On December 26, 2026, `python3 scripts/compare.py` timed Ferrum's code against the tools of macOS on the same new files. The ways took turns, and every way had to find the same number of items.
+
+macOS 27.2.1, Apple M3, 8 GB, load 2.6, 7 runs each in turn.
+
+**This is not a race against the Finder window.** FileManager is Apple's own way to read a folder for any app, sorted here with the comparison that Finder uses for names. What Finder does around it, such as icons and its window, was not measured. The files were in the cache of the system.
+
+**Spotlight is missing.** Its index was read-only on this Mac, and it knew none of the new files. A comparison would say more about that than about Spotlight. Run the script again on a Mac where `mdutil -s /` says that indexing is enabled.
+
+### Read and sort the names of 50,000 files in one folder
+
+| | Median | Fastest | Slowest | Items |
+| --- | ---: | ---: | ---: | ---: |
+| Ferrum | 35.4 ms | 34.7 ms | 64.5 ms | 50,000 |
+| FileManager | 326.5 ms | 325.1 ms | 355.1 ms | 50,000 |
+
+### The same with sizes and dates, sorted by size
+
+| | Median | Fastest | Slowest | Items |
+| --- | ---: | ---: | ---: | ---: |
+| Ferrum | 64.5 ms | 57.5 ms | 68.8 ms | 50,000 |
+| FileManager | 1,443.9 ms | 1,408.0 ms | 1,560.8 ms | 50,000 |
+
+### Get to know 50,000 new files in 1,200 folders
+
+Spotlight does not index new files on this Mac now (`Index is read-only.`), so it is left out.
+
+Ferrum reads all of it when a search starts: 90 ms (89 to 95).
+
+### Find a name (`report 1`)
+
+| | Median | Fastest | Slowest | Items |
+| --- | ---: | ---: | ---: | ---: |
+| Ferrum, first search | 91.5 ms | 91.2 ms | 97.2 ms | 1,407 |
+| Ferrum, next search | 1.9 ms | 1.9 ms | 1.9 ms | 1,407 |
+| find | 94.3 ms | 92.6 ms | 97.2 ms | 1,407 |
+
+### Find every PDF (`.pdf`)
+
+| | Median | Fastest | Slowest | Items |
+| --- | ---: | ---: | ---: | ---: |
+| Ferrum, first search | 92.7 ms | 92.4 ms | 98.4 ms | 5,091 |
+| Ferrum, next search | 3.1 ms | 3.0 ms | 3.1 ms | 5,091 |
+| find | 95.7 ms | 94.6 ms | 97.6 ms | 5,091 |
+
+### Notice a new file while a search is open
+
+| | Median | Fastest | Slowest |
+| --- | ---: | ---: | ---: |
+| Ferrum | 1,535 ms | 1,521 ms | 1,547 ms |
+
 ## Sidebar, saved state and two-step copy
 
 On December 25, 2026, two runs of this version and two of the version before ([0695f36](https://github.com/islamgeniy/ferrum/commit/0695f36)) took turns on the same Mac with the same 100,000-file folder. The release builds ran in a window that floated above others and could not take the keyboard or mouse. The one-minute load average was 7.0 at the start. All timings are in milliseconds, for the launch of each run.

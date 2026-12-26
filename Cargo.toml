@@ -24,6 +24,11 @@ name = "ferrum-gui"
 path = "src/bin/ferrum-gui.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "ferrum-compare"
+path = "src/bin/ferrum-compare.rs"
+required-features = ["benchmark"]
+
 # Already part of GPUI. Tests draw the icons with it.
 [dev-dependencies]
 resvg = { version = "0.45", default-features = false }
