@@ -320,6 +320,7 @@ impl Workspace {
         let state = tab.state(cx);
         let spots = self.spots(cx);
         let focused = self.sidebar.focused;
+        let home = std::env::home_dir();
         let mut list = div()
             .id("places")
             .size_full()
@@ -347,14 +348,10 @@ impl Workspace {
             let on = focused && i == self.sidebar.selected;
             let current = spot.path == here && !spot.offline;
             let shape = match (spot.section, spot.offline) {
-                (_, true) => Icon::DiskOff,
+                (Section::Volumes, true) => Icon::DiskOff,
                 (Section::Volumes, _) => Icon::Disk,
-                _ => Icon::Folder,
-            };
-            let color = match (on, shape) {
-                (true, _) => look.sel_text,
-                (_, Icon::Folder) => look.folder,
-                _ => look.text2,
+                (_, true) => Icon::FolderOff,
+                _ => icons::for_folder(&spot.path, home.as_deref()),
             };
             let quiet = if on { look.sel_text2 } else { look.text2 };
             let end = match spot.number.filter(|_| self.hints) {
@@ -393,7 +390,7 @@ impl Workspace {
                                 .bg(rgb(look.accent)),
                         )
                     })
-                    .child(icon(shape, look.icon(), color))
+                    .child(icons::in_row(shape, on, look))
                     .child(div().flex_1().min_w_0().truncate().child(spot.name.clone()))
                     .child(
                         div()
