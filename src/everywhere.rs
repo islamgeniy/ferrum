@@ -1,8 +1,12 @@
-//! Search on the whole Mac. Spotlight already knows every name, so this asks it
-//! and does not read the disk again.
-use super::search::{Dated, Hit, Query, Results, Wanted};
+//! Search on the whole Mac: what Ferrum read from the disk itself, together with
+//! what Spotlight knows.
+use super::{
+    disk::{self, Disk},
+    search::{Dated, Hit, Query, Results, Wanted},
+};
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     ffi::OsStr,
     io::{self, Read},
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
@@ -115,19 +119,11 @@ fn hit(path: &[u8]) -> Option<Hit> {
     })
 }
 
-/// None if `stop` said that the answer is not wanted any more.
-pub(super) fn find(query: &Query, mut stop: impl FnMut() -> bool) -> io::Result<Option<Results>> {
-    let wanted = Wanted::new(query);
-    let start = Instant::now();
-    while start.elapsed() < PAUSE {
-        if stop() {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// Ask Spotlight. None if `stop` said that the answer is not wanted any more.
+fn spotlight(wanted: &Wanted, stop: &mut impl FnMut() -> bool) -> io::Result<Option<Vec<Hit>>> {
     let child = Command::new("/usr/bin/mdfind")
         .arg("-0")
-        .arg(question(&wanted))
+        .arg(question(wanted))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -137,7 +133,7 @@ pub(super) fn find(query: &Query, mut stop: impl FnMut() -> bool) -> io::Result<
     let mut text = Vec::new();
     let mut found = 0;
     let mut buffer = [0; 64 * 1024];
-    let cut = loop {
+    loop {
         if stop() {
             return Ok(None);
         }
@@ -149,22 +145,34 @@ pub(super) fn find(query: &Query, mut stop: impl FnMut() -> bool) -> io::Result<
             if !child.0.wait()?.success() {
                 return Err(io::Error::other("Spotlight did not answer"));
             }
-            break false;
+            break;
         }
         found += buffer[..read].iter().filter(|byte| **byte == 0).count();
         text.extend_from_slice(&buffer[..read]);
         if found >= MOST {
-            break true;
+            break;
         }
-    };
+    }
+    let paths = text.split(|byte| *byte == 0).take(MOST);
+    describe(paths.filter(|path| !path.is_empty()), stop)
+}
+
+fn describe<'a>(
+    paths: impl Iterator<Item = &'a [u8]>,
+    stop: &mut impl FnMut() -> bool,
+) -> io::Result<Option<Vec<Hit>>> {
     let mut hits = Vec::new();
-    for (i, path) in text.split(|byte| *byte == 0).take(MOST).enumerate() {
+    for (i, path) in paths.enumerate() {
         if i % 256 == 0 && stop() {
             return Ok(None);
         }
-        hits.extend(Some(path).filter(|path| !path.is_empty()).and_then(hit));
+        hits.extend(hit(path));
     }
-    // Names that start with the text come first, and then the newest.
+    Ok(Some(hits))
+}
+
+/// Names that start with the text come first, and then the newest.
+fn rank(hits: &mut [Hit], query: &Query, wanted: &Wanted) {
     let start = ferrum::matching::loose(&wanted.text);
     hits.sort_by_cached_key(|hit| {
         let name = hit.path.file_name().unwrap_or_default();
@@ -176,12 +184,94 @@ pub(super) fn find(query: &Query, mut stop: impl FnMut() -> bool) -> io::Result<
         };
         (!name.starts_with(&start), Reverse(date))
     });
-    Ok(Some(Results {
-        indexed: hits.len(),
-        hits,
-        skipped: 0,
-        cut,
-    }))
+}
+
+/// Search the disk and ask Spotlight, which also knows the folders of macOS and
+/// of apps. `show` gets everything that is known so far, up to three times. It
+/// ends early once `stop` says that the answer is not wanted any more.
+pub(super) fn find(
+    query: &Query,
+    mut stop: impl FnMut() -> bool,
+    mut show: impl FnMut(Results),
+) -> io::Result<()> {
+    let wanted = Wanted::new(query);
+    let start = Instant::now();
+    while start.elapsed() < PAUSE {
+        if stop() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut known = HashSet::new();
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut cut = false;
+    let mut searched = 0;
+    let mut skipped = 0;
+    let mut add = |new: Vec<Hit>, hits: &mut Vec<Hit>| {
+        let new = new.into_iter();
+        hits.extend(new.filter(|hit| known.insert(hit.path.clone())));
+    };
+    let on_disk = |disk: &Disk, stop: &mut dyn FnMut() -> bool| {
+        let mut stop = || stop();
+        let (found, more) = disk.find(&wanted, MOST, &mut stop)?;
+        let paths = found.iter().map(|path| path.as_os_str().as_bytes());
+        let hits = describe(paths, &mut stop).ok()??;
+        Some((hits, more))
+    };
+    // What was read last answers at once, even if some of it is out of date.
+    let (last, mut reading) = disk::now();
+    if let Some(disk) = &last {
+        let Some((found, more)) = on_disk(disk, &mut stop) else {
+            return Ok(());
+        };
+        (cut, searched, skipped) = (more, disk.len(), disk.skipped);
+        add(found, &mut hits);
+        rank(&mut hits, query, &wanted);
+        show(results(&hits, searched, skipped, cut, true));
+    }
+    // Without Spotlight there is still the disk.
+    match spotlight(&wanted, &mut stop) {
+        Ok(Some(found)) => {
+            cut |= found.len() >= MOST;
+            add(found, &mut hits);
+        }
+        Ok(None) => return Ok(()),
+        Err(_) => {}
+    }
+    rank(&mut hits, query, &wanted);
+    if reading || last.is_none() {
+        show(results(&hits, searched, skipped, cut, true));
+        while reading {
+            if stop() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            (_, reading) = disk::now();
+        }
+        if let (Some(disk), _) = disk::now() {
+            let Some((found, more)) = on_disk(&disk, &mut stop) else {
+                return Ok(());
+            };
+            cut |= more;
+            (searched, skipped) = (disk.len(), disk.skipped);
+            // Files that are gone since the last reading are not described again.
+            hits.retain(|hit| hit.path.symlink_metadata().is_ok());
+            add(found, &mut hits);
+            rank(&mut hits, query, &wanted);
+        }
+    }
+    show(results(&hits, searched, skipped, cut, false));
+    Ok(())
+}
+
+fn results(hits: &[Hit], searched: usize, skipped: usize, cut: bool, reading: bool) -> Results {
+    Results {
+        hits: hits.iter().take(MOST).cloned().collect(),
+        indexed: searched.max(hits.len()),
+        skipped,
+        cut: cut || hits.len() > MOST,
+        reading,
+    }
 }
 
 #[cfg(test)]
@@ -229,8 +319,8 @@ mod tests {
                 everywhere: true,
                 ..Query::default()
             };
-            let found = find(&query, || false).unwrap().unwrap();
-            assert!(found.hits.is_empty() && !found.cut, "{title}");
+            let found = spotlight(&Wanted::new(&query), &mut || false);
+            assert!(found.unwrap().unwrap().is_empty(), "{title}");
         }
     }
 
@@ -242,10 +332,10 @@ mod tests {
             ..Query::default()
         };
         let mut calls = 0;
-        let found = find(&query, || {
+        let stop = || {
             calls += 1;
             calls > 3
-        });
-        assert!(found.unwrap().is_none());
+        };
+        find(&query, stop, |_| panic!("nobody wants it")).unwrap();
     }
 }

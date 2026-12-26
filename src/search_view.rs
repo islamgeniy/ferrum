@@ -151,7 +151,7 @@ fn intent(found: &Found, about: About) -> Strip<Target> {
         Some(_) if found.hits.is_empty() => "That result is gone. Nothing else matches.",
         Some(_) => "That result is gone. Press ↓ to pick another.",
         None if about.everywhere => {
-            "Nothing matches. Spotlight leaves out hidden and system files."
+            "Nothing matches. Hidden files and folders of apps were not searched."
         }
         None if about.hidden => "No name matches.",
         None => "No name matches. Hidden files were not searched.",
@@ -165,6 +165,8 @@ pub(super) struct Search {
     query: Query,
     menu: Option<(Menu, Point<Pixels>)>,
     cut: bool,
+    /// The disk is still being read, so more may follow.
+    reading: bool,
     requests: Sender<Query>,
     // Dropping the tab or leaving search disconnects both worker channels.
     _listener: Task<()>,
@@ -211,10 +213,13 @@ impl Search {
             return None;
         }
         if self.query.everywhere {
+            if self.reading {
+                return Some("Reading the disk. More results may follow.".into());
+            }
             return Some(if self.cut {
                 format!("The first {} matches", bar::grouped(self.indexed))
             } else {
-                format!("{} on this Mac", bar::items(self.indexed))
+                format!("{} searched on this Mac", bar::items(self.indexed))
             });
         }
         let mut text = format!("{} searched", bar::items(self.indexed));
@@ -230,6 +235,7 @@ impl Search {
         self.indexed = results.indexed;
         self.skipped = results.skipped;
         self.cut = results.cut;
+        self.reading = results.reading;
         if std::mem::take(&mut self.pending) {
             self.found = Found::new(results.hits);
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -313,6 +319,7 @@ impl Explorer {
             },
             menu: None,
             cut: false,
+            reading: false,
             requests,
             _listener: listener,
             found: Found::default(),

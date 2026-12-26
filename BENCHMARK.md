@@ -52,6 +52,10 @@ Ferrum reads all of it when a search starts: 90 ms (89 to 95).
 | --- | ---: | ---: | ---: |
 | Ferrum | 1,535 ms | 1,521 ms | 1,547 ms |
 
+### Search the whole Mac
+
+`ferrum-compare mac report .pdf` read the 431,000 names that a search on this Mac covers in 2.0 s, the median of 5 runs. A search in them then took 12 ms for `report` and 21 ms for `.pdf`. A file made a moment before was found. Spotlight, whose index was read-only, did not know it.
+
 ## Sidebar, saved state and two-step copy
 
 On December 25, 2026, two runs of this version and two of the version before ([0695f36](https://github.com/islamgeniy/ferrum/commit/0695f36)) took turns on the same Mac with the same 100,000-file folder. The release builds ran in a window that floated above others and could not take the keyboard or mouse. The one-minute load average was 7.0 at the start. All timings are in milliseconds, for the launch of each run.

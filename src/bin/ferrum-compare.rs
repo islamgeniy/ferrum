@@ -1,5 +1,8 @@
 //! Times the parts of Ferrum that read folders and search them, without a window.
 //! Run it with scripts/compare.py, which times the same work in macOS.
+#[path = "../disk.rs"]
+#[allow(dead_code)]
+mod disk;
 #[path = "../everywhere.rs"]
 #[allow(dead_code)]
 mod everywhere;
@@ -31,6 +34,7 @@ fn main() {
         ["details", folder] => list(folder, Column::Size),
         ["search", folder, ref queries @ ..] => find(folder, queries),
         ["fresh", folder, name] => fresh(Path::new(folder), name),
+        ["mac", ref queries @ ..] => mac(queries),
         _ => panic!("names|details|search|fresh FOLDER"),
     }
 }
@@ -78,4 +82,21 @@ fn fresh(folder: &Path, name: &str) {
     let start = Instant::now();
     while inbox.recv_blocking().unwrap().1.unwrap().hits.is_empty() {}
     println!("{:.3} 1", ms(start));
+}
+
+/// Read the whole Mac once, and then search it. Spotlight is not asked.
+fn mac(queries: &[&str]) {
+    let start = Instant::now();
+    disk::refresh();
+    while disk::now().1 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let disk = disk::now().0.unwrap();
+    println!("{:.3} {}", ms(start), disk.len());
+    for query in queries {
+        let start = Instant::now();
+        let wanted = search::Wanted::new(&(*query).into());
+        let (found, _) = disk.find(&wanted, usize::MAX, &mut || false).unwrap();
+        println!("{:.3} {}", ms(start), found.len());
+    }
 }

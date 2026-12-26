@@ -55,7 +55,9 @@ Drag the edge of the sidebar to change its width. A double-click on the edge put
 - **Any kind** narrows the results to folders, images, documents, spreadsheets and so on.
 - **Any date** asks for items that were modified, created or added today or in the last 7 days, 30 days or 12 months.
 
-The search on the whole Mac asks Spotlight, so it leaves out hidden files, system files and folders that Spotlight does not index. It shows at most 5,000 results.
+The search on the whole Mac reads the names on its disks when it opens, which takes a few seconds, and asks Spotlight meanwhile. New files are found even if Spotlight is off or behind. A file that is made while the search is open shows up when you open it again. Hidden files, the inside of apps and network drives are left out. Folders of macOS and of apps, such as `~/Library`, are only searched as far as Spotlight knows them. It shows at most 5,000 results.
+
+macOS may ask whether Ferrum can read Desktop, Documents, Downloads and other disks. Without access they are missing from the results.
 
 ## Previews
 
