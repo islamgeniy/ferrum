@@ -87,10 +87,19 @@ struct Missing {
     inodes: Vec<u64>,
 }
 
-/// One size and date for each row of the listing made by `scan`.
+/// What a large listing learns about an item after its name.
+#[derive(Clone, Copy, Default)]
+struct Detail {
+    size: Option<u64>,
+    modified: Option<i64>,
+    created: Option<i64>,
+    added: Option<i64>,
+}
+
+/// One for each row of the listing made by `scan`.
 struct Details {
     scan: u64,
-    rows: Vec<(Option<u64>, Option<i64>)>,
+    rows: Vec<Detail>,
 }
 
 impl Missing {
@@ -117,7 +126,15 @@ impl Missing {
         // Names that share an inode are one file, so they share these too.
         let found: HashMap<_, _> = items
             .into_iter()
-            .map(|item| (item.inode, (item.size, item.modified)))
+            .map(|item| {
+                let detail = Detail {
+                    size: item.size,
+                    modified: item.modified,
+                    created: item.created,
+                    added: item.added,
+                };
+                (item.inode, detail)
+            })
             .collect();
         let rows = self.inodes.iter();
         Ok(Some(Details {
@@ -152,6 +169,7 @@ fn keep_details(old: &Browser, new: &mut Browser) {
         };
         if let Some(row) = rows.nth(skip) {
             (entry.size, entry.modified) = (row.size, row.modified);
+            (entry.created, entry.added) = (row.created, row.added);
         }
     }
 }
@@ -397,9 +415,11 @@ impl BackgroundBrowser {
         if details.scan != self.scan {
             return false;
         }
-        for (entry, (size, modified)) in browser.entries.iter_mut().zip(details.rows) {
-            entry.size = size.filter(|_| entry.kind.is_file());
-            entry.modified = modified;
+        for (entry, detail) in browser.entries.iter_mut().zip(details.rows) {
+            entry.size = detail.size.filter(|_| entry.kind.is_file());
+            entry.modified = detail.modified;
+            entry.created = detail.created;
+            entry.added = detail.added;
         }
         browser.detailed = true;
         true
@@ -666,6 +686,10 @@ mod tests {
         for (i, entry) in listing.entries().iter().enumerate() {
             assert_eq!(entry.size, Some(i as u64 % 7));
             assert!(entry.modified.is_some());
+            // The same as when all of it is read at once.
+            let item = crate::describe(&root.join(&entry.name)).unwrap();
+            assert!(entry.created.is_some() || cfg!(not(target_os = "macos")));
+            assert_eq!((entry.created, entry.added), (item.created, item.added));
         }
         fs::remove_dir_all(root)
     }
