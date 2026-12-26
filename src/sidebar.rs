@@ -1,6 +1,12 @@
 //! The sidebar: pinned folders, volumes, and folders that were used last. It
 //! draws names that it already knows and never reads a folder.
-use super::{arrange::Arrangement, state::Saved, volumes::Volume, workspace::Workspace, *};
+use super::{
+    arrange::{self, Arrangement},
+    state::Saved,
+    volumes::Volume,
+    workspace::Workspace,
+    *,
+};
 use gpui::{anchored, deferred, AnyElement, Point, ScrollHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +78,8 @@ pub(super) struct Sidebar {
     selected: usize,
     scroll: ScrollHandle,
     menu: Option<SpotMenu>,
+    /// Its width while somebody drags the edge.
+    dragged: Option<f32>,
 }
 
 impl Sidebar {
@@ -82,7 +90,14 @@ impl Sidebar {
             selected: 0,
             scroll: ScrollHandle::new(),
             menu: None,
+            dragged: None,
         }
+    }
+}
+
+impl Sidebar {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
     }
 }
 
@@ -98,8 +113,84 @@ impl Workspace {
             window.viewport_size().width,
             look(cx),
             self.split,
-            state::get(cx).sidebar,
+            state::get(cx).sidebar.then(|| {
+                let width = self.sidebar.dragged.or(state::get(cx).sidebar_width);
+                let width = width.unwrap_or(arrange::SIDEBAR);
+                width.clamp(arrange::SIDEBAR_LEAST, arrange::SIDEBAR_MOST)
+            }),
         )
+    }
+
+    /// The edge between the sidebar and the lists. It can be dragged, and a
+    /// double-click puts it back.
+    pub(super) fn sidebar_edge(
+        &self,
+        arrangement: Arrangement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let look = look(cx);
+        let dragged = self.sidebar.dragged.is_some();
+        div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .left(px(arrangement.sidebar - 4.))
+            .w(px(8.))
+            .h_full()
+            .occlude()
+            .cursor_col_resize()
+            .group("sidebar-edge")
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(3.))
+                    .w(px(2.))
+                    .h_full()
+                    .when(dragged, |d| d.bg(rgb(look.accent)))
+                    .group_hover("sidebar-edge", |s| s.bg(rgb(look.accent))),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count > 1 {
+                        this.sidebar.dragged = None;
+                        state::change(cx, |saved| saved.sidebar_width = None);
+                    } else {
+                        this.sidebar.dragged = Some(arrangement.sidebar / (look.wide(1.) / px(1.)));
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    pub(super) fn dragging_edge(&self) -> bool {
+        self.sidebar.dragged.is_some()
+    }
+
+    pub(super) fn drag_edge(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The button was let go outside of the window.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.drop_edge(window, cx);
+        }
+        let width = event.position.x / look(cx).wide(1.);
+        self.sidebar.dragged = Some(width.clamp(arrange::SIDEBAR_LEAST, arrange::SIDEBAR_MOST));
+        cx.notify();
+    }
+
+    pub(super) fn drop_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Remember what was on screen, which may be less than what was asked for.
+        let shown = self.arrangement(window, cx).sidebar / (look(cx).wide(1.) / px(1.));
+        if self.sidebar.dragged.take().is_some() {
+            state::change(cx, |saved| saved.sidebar_width = Some(shown));
+        }
+        cx.notify();
     }
 
     /// Give the keys to the sidebar. It opens over the list if it has no place.

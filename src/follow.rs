@@ -279,7 +279,12 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.enter_followed(None, window, cx)))
             .child(self.follow_header(follow, width, look, window))
             .child(body)
-            .children(follow.glance.facts(inside, look).filter(|_| !follow.remote))
+            .children(
+                follow
+                    .glance
+                    .facts(inside, false, look)
+                    .filter(|_| !follow.remote),
+            )
     }
 
     fn follow_list(
@@ -291,7 +296,7 @@ impl Workspace {
     ) -> AnyElement {
         let look = look(cx);
         let room = width / look.wide(1.);
-        let columns = Columns::fit(room, false, folder.order().column);
+        let columns = Columns::fit(room, false, folder.order().column, state::get(cx).columns);
         let count = folder.entries().len();
         if count == 0 {
             let title = if folder.hidden() {

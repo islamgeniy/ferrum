@@ -1,13 +1,46 @@
 //! The columns beside the name, and how sizes and dates read in them.
 use super::{commands::State, theme::Look, *};
 use ferrum::order::Column;
-use gpui::{Div, Stateful};
+use gpui::{anchored, deferred, Div, Point, Stateful};
+use serde::{Deserialize, Serialize};
 
 const GIT: f32 = 104.;
 const SIZE: f32 = 76.;
 const MODIFIED: f32 = 128.;
 const MODIFIED_SHORT: f32 = 72.;
 const KIND: f32 = 92.;
+
+/// The columns that somebody turned off. Names cannot be turned off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Hidden {
+    size: bool,
+    modified: bool,
+    created: bool,
+    added: bool,
+    kind: bool,
+}
+
+impl Hidden {
+    const ALL: [(Column, &'static str); 5] = [
+        (Column::Size, "Size"),
+        (Column::Modified, "Modified"),
+        (Column::Created, "Created"),
+        (Column::Added, "Added"),
+        (Column::Kind, "Kind"),
+    ];
+
+    fn of(&mut self, column: Column) -> Option<&mut bool> {
+        Some(match column {
+            Column::Name => return None,
+            Column::Size => &mut self.size,
+            Column::Modified => &mut self.modified,
+            Column::Created => &mut self.created,
+            Column::Added => &mut self.added,
+            Column::Kind => &mut self.kind,
+        })
+    }
+}
 
 /// Which columns a list has room for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,22 +50,42 @@ pub(super) struct Columns {
     pub(super) modified: bool,
     /// Dates without a time.
     pub(super) short: bool,
+    pub(super) created: bool,
+    pub(super) added: bool,
     pub(super) kind: bool,
 }
 
 impl Columns {
     /// `width` is for the smallest text size. The sorted column stays longest.
-    pub(super) fn fit(width: f32, git: bool, sorted: Column) -> Self {
+    pub(super) fn fit(width: f32, git: bool, sorted: Column, hidden: Hidden) -> Self {
         let free = width - if git { GIT } else { 0. };
-        let both = free >= 380.;
-        let one = !both && free >= 290.;
-        Self {
+        // A column that is turned off leaves its room to the others.
+        let left = |off: bool, width: f32| if off { width } else { 0. };
+        let first = free + left(hidden.size, SIZE) + left(hidden.modified, MODIFIED_SHORT);
+        let both = first >= 380.;
+        let one = !both && first >= 290.;
+        let kind = free + left(hidden.size, SIZE) + left(hidden.modified, MODIFIED);
+        let created = kind + left(hidden.kind, KIND);
+        let added = created + left(hidden.created, MODIFIED);
+        let mut columns = Self {
             git,
-            size: both || (one && sorted == Column::Size),
-            modified: both || (one && sorted != Column::Size),
+            size: !hidden.size && (both || (one && sorted == Column::Size)),
+            modified: !hidden.modified && (both || (one && sorted != Column::Size)),
             short: free < 480.,
-            kind: free >= 540.,
+            created: !hidden.created && created >= 540. + MODIFIED,
+            added: !hidden.added && added >= 540. + 2. * MODIFIED,
+            kind: !hidden.kind && kind >= 540.,
+        };
+        // The date that decides the order takes the place of the usual one.
+        for (column, shown) in [
+            (Column::Created, &mut columns.created),
+            (Column::Added, &mut columns.added),
+        ] {
+            if sorted == column && !*shown && (both || one) {
+                (*shown, columns.modified) = (true, false);
+            }
         }
+        columns
     }
 
     fn modified_width(self) -> f32 {
@@ -49,6 +102,8 @@ impl Columns {
             (self.git, GIT),
             (self.size, SIZE),
             (self.modified, self.modified_width()),
+            (self.created, self.modified_width()),
+            (self.added, self.modified_width()),
             (self.kind, KIND),
         ];
         widths
@@ -120,6 +175,15 @@ impl Beside {
                 cell.child(entry.modified.map(say).unwrap_or_default())
             });
         }
+        for (shown, time) in [
+            (columns.created, entry.created),
+            (columns.added, entry.added),
+        ] {
+            if shown {
+                let time = time.map(|time| self.clock.say(time, columns.short));
+                cells.push(cell(columns.modified_width()).child(time.unwrap_or_default()));
+            }
+        }
         if columns.kind {
             cells.push(cell(KIND).child(entry.label().into_owned()));
         }
@@ -187,6 +251,12 @@ pub(super) fn plain_headers(columns: Columns, look: Look) -> Div {
         .when(columns.modified, |d| {
             d.child(cell(columns.modified_width()).child("Modified"))
         })
+        .when(columns.created, |d| {
+            d.child(cell(columns.modified_width()).child("Created"))
+        })
+        .when(columns.added, |d| {
+            d.child(cell(columns.modified_width()).child("Added"))
+        })
         .when(columns.kind, |d| d.child(cell(KIND).child("Kind")))
 }
 
@@ -202,6 +272,12 @@ impl Explorer {
     ) -> impl IntoElement {
         let look = look(cx);
         let order = self.browser.current().map(Browser::order);
+        let menu = self.column_menu.map(|at| Self::column_menu_view(at, cx));
+        let open_menu = cx.listener(|this, event: &MouseDownEvent, _, cx| {
+            this.column_menu = Some(event.position);
+            cx.stop_propagation();
+            cx.notify();
+        });
         let mut title = |column: Column, text: &'static str, id: Id| -> Stateful<Div> {
             let sorted = order.is_some_and(|order| order.column == column);
             let arrow = order.filter(|_| sorted).map(|order| {
@@ -231,6 +307,9 @@ impl Explorer {
         };
         let cell = |width: f32| div().flex_none().w(look.wide(width)).h_full();
         div()
+            .id("column-titles")
+            .on_mouse_down(MouseButton::Right, open_menu)
+            .children(menu)
             .flex()
             .flex_none()
             .items_center()
@@ -270,6 +349,20 @@ impl Explorer {
                     Id::SortModified,
                 )))
             })
+            .when(columns.created, |d| {
+                d.child(cell(columns.modified_width()).flex().child(title(
+                    Column::Created,
+                    "Created",
+                    Id::SortCreated,
+                )))
+            })
+            .when(columns.added, |d| {
+                d.child(cell(columns.modified_width()).flex().child(title(
+                    Column::Added,
+                    "Added",
+                    Id::SortAdded,
+                )))
+            })
             .when(columns.kind, |d| {
                 d.child(
                     cell(KIND)
@@ -277,6 +370,45 @@ impl Explorer {
                         .child(title(Column::Kind, "Kind", Id::SortKind)),
                 )
             })
+    }
+}
+
+impl Explorer {
+    pub(super) fn menu_open(&self) -> bool {
+        self.column_menu.is_some() || self.item_menu.is_some()
+    }
+
+    /// Turn columns on and off.
+    fn column_menu_view(at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = look(cx);
+        let hidden = state::get(cx).columns;
+        let mut list =
+            overlay::menu("column-menu", look).on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.column_menu = None;
+                cx.notify();
+                cx.stop_propagation();
+            }));
+        for (column, title) in Hidden::ALL {
+            let on = !hidden.clone().of(column).is_some_and(|hidden| *hidden);
+            list = list.child(
+                overlay::choice(title, title, on, look).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        state::change(cx, |saved| {
+                            if let Some(hidden) = saved.columns.of(column) {
+                                *hidden = !*hidden;
+                            }
+                        });
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        deferred(
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(list),
+        )
     }
 }
 
@@ -394,7 +526,7 @@ mod tests {
     #[test]
     fn columns_leave_one_by_one_as_the_list_gets_narrow() {
         let shown = |width, git, sorted| {
-            let c = Columns::fit(width, git, sorted);
+            let c = Columns::fit(width, git, sorted, Hidden::default());
             (c.size, c.modified, c.short, c.kind)
         };
         let name = Column::Name;
@@ -411,7 +543,43 @@ mod tests {
         assert_eq!(shown(600., true, name), (true, true, false, false));
         for width in 290..900 {
             for git in [false, true] {
-                let columns = Columns::fit(width as f32, git, name);
+                let columns = Columns::fit(width as f32, git, name, Hidden::default());
+                assert!(columns.width() < width as f32 - 80., "{width} {columns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn more_dates_show_where_there_is_room() {
+        let shown = |width, sorted, hidden| {
+            let c = Columns::fit(width, false, sorted, hidden);
+            (c.modified, c.created, c.added, c.kind)
+        };
+        let all = Hidden::default();
+        let name = Column::Name;
+        assert_eq!(shown(667., name, all), (true, false, false, true));
+        assert_eq!(shown(668., name, all), (true, true, false, true));
+        assert_eq!(shown(796., name, all), (true, true, true, true));
+        // The date that decides the order is always there.
+        let added = shown(500., Column::Added, all);
+        assert_eq!(added, (false, false, true, false));
+        // Without one, there is room for the next.
+        let no = |column| {
+            let mut hidden = all;
+            *hidden.of(column).unwrap() = true;
+            hidden
+        };
+        assert_eq!(
+            shown(700., name, no(Column::Kind)),
+            (true, true, false, false)
+        );
+        assert_eq!(
+            shown(700., name, no(Column::Created)),
+            (true, false, true, true)
+        );
+        for (column, _) in Hidden::ALL {
+            for width in 290..1_200 {
+                let columns = Columns::fit(width as f32, false, name, no(column));
                 assert!(columns.width() < width as f32 - 80., "{width} {columns:?}");
             }
         }

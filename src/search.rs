@@ -1,5 +1,6 @@
 //! A search owns one in-memory index. Only the worker touches the filesystem.
-use ferrum::{matching::loose, order, unfinished::Names, FileKind};
+use super::everywhere;
+use ferrum::{kinds::Group, matching::loose, order, unfinished::Names, FileKind};
 use rustix::fs::{statat, AtFlags, Dir, FileType};
 use std::{
     cmp::Reverse,
@@ -19,14 +20,151 @@ use std::{
 
 pub(super) const INTERVAL: Duration = Duration::from_millis(1500);
 
+/// Which date of an item has to be recent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Dated {
+    #[default]
+    Modified,
+    Created,
+    Added,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Since {
+    Today,
+    Week,
+    Month,
+    Year,
+}
+
+impl Since {
+    /// The first moment that counts, in seconds since 1970.
+    fn start(self, now: i64) -> i64 {
+        const DAY: i64 = 86_400;
+        match self {
+            Self::Today => {
+                // SAFETY: `tm` is plain data, and the call fills it in.
+                let mut time: libc::tm = unsafe { std::mem::zeroed() };
+                unsafe { libc::localtime_r(&now, &mut time) };
+                now - i64::from(time.tm_hour * 3_600 + time.tm_min * 60 + time.tm_sec)
+            }
+            Self::Week => now - 7 * DAY,
+            Self::Month => now - 30 * DAY,
+            Self::Year => now - 365 * DAY,
+        }
+    }
+}
+
+/// What somebody is looking for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Query {
+    pub text: String,
+    pub group: Option<Group>,
+    pub dated: Dated,
+    pub since: Option<Since>,
+    /// On the whole Mac, and not only in the folder on screen.
+    pub everywhere: bool,
+}
+
+impl From<&str> for Query {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Query {
+    /// It would match everything.
+    pub(super) fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.group.is_none() && self.since.is_none()
+    }
+}
+
+/// A query taken apart.
+pub(super) struct Wanted {
+    /// The words without the endings.
+    pub text: String,
+    needle: String,
+    /// Names have to end in one of these, which start with a dot.
+    pub endings: Vec<String>,
+    pub group: Option<Group>,
+    pub dated: Dated,
+    /// In seconds since 1970.
+    pub since: Option<i64>,
+}
+
+impl Wanted {
+    pub(super) fn new(query: &Query) -> Self {
+        // `.pdf` and `*.pdf` ask for one type of file, and not for a name.
+        let ending = |word: &&str| -> Option<String> {
+            let ending = word.strip_prefix('*').unwrap_or(word);
+            let letters = ending.strip_prefix('.')?;
+            let plain = !letters.is_empty() && letters.chars().all(char::is_alphanumeric);
+            plain.then(|| folded(OsStr::new(ending)))
+        };
+        let endings: Vec<_> = query
+            .text
+            .split_whitespace()
+            .filter_map(|word| ending(&word))
+            .collect();
+        let text = if endings.is_empty() {
+            query.text.trim().to_owned()
+        } else {
+            let words = query.text.split_whitespace();
+            let words: Vec<_> = words.filter(|word| ending(word).is_none()).collect();
+            words.join(" ")
+        };
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        Self {
+            needle: folded(OsStr::new(&text)),
+            text,
+            endings,
+            group: query.group,
+            dated: query.dated,
+            since: query.since.map(|since| since.start(now.as_secs() as i64)),
+        }
+    }
+
+    /// Everything but the date. A name like `.env` counts as its own ending.
+    fn named(&self, name: &OsStr, folded: &str, kind: FileKind, package: bool) -> bool {
+        folded.contains(&self.needle)
+            && (self.endings.is_empty()
+                || self
+                    .endings
+                    .iter()
+                    .any(|end| folded.ends_with(end.as_str()) || folded.starts_with(end.as_str())))
+            && self
+                .group
+                .is_none_or(|group| group.holds(kind, package, name))
+    }
+
+    fn holds(&self, item: &Item) -> bool {
+        let date = match self.dated {
+            Dated::Modified => item.modified,
+            Dated::Created => item.created,
+            Dated::Added => item.added,
+        };
+        self.named(&item.name, &item.folded, item.kind, item.package)
+            && self
+                .since
+                .is_none_or(|since| date.is_some_and(|date| date >= since * 1_000_000_000))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Hit {
-    pub path: PathBuf, // relative to the opted-in folder
+    /// Relative to the opted-in folder, or absolute after a search everywhere.
+    pub path: PathBuf,
     pub kind: FileKind,
     pub package: bool,
     pub inode: u64,
     /// When its folder was last read. None if the volume does not say.
     pub modified: Option<i64>,
+    pub created: Option<i64>,
+    pub added: Option<i64>,
+    pub size: Option<u64>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -34,6 +172,8 @@ pub(super) struct Results {
     pub hits: Vec<Hit>,
     pub indexed: usize,
     pub skipped: usize,
+    /// There were more than anybody would read.
+    pub cut: bool,
 }
 
 struct Item {
@@ -43,6 +183,9 @@ struct Item {
     kind: FileKind,
     inode: u64,
     modified: Option<i64>,
+    created: Option<i64>,
+    added: Option<i64>,
+    size: Option<u64>,
 }
 
 fn folded(name: &OsStr) -> String {
@@ -85,6 +228,8 @@ fn plain(
             inode: entry.ino(),
             size: None,
             modified: None,
+            created: None,
+            added: None,
         });
     }
     Ok(items)
@@ -144,6 +289,9 @@ impl Index {
                 kind: item.kind,
                 inode: item.inode,
                 modified: item.modified,
+                created: item.created,
+                added: item.added,
+                size: item.size,
             });
         }
         items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -218,15 +366,15 @@ impl Index {
 
     /// The best matches first: names that start with the text, then the nearest
     /// folder. Items with the same name start with the newest.
-    fn find(&self, query: &str) -> Results {
-        let needle = folded(OsStr::new(query));
+    fn find(&self, query: impl Into<Query>) -> Results {
+        let wanted = Wanted::new(&query.into());
         let mut found = Vec::new();
         let mut indexed = 0;
         for (parent, listing) in &self.folders {
             indexed += listing.items.len();
             let depth = parent.components().count();
             let matching = listing.items.iter();
-            let matching = matching.filter(|item| item.folded.contains(&needle));
+            let matching = matching.filter(|item| wanted.holds(item));
             found.extend(matching.map(|item| (parent, depth, item)));
         }
         let names: Vec<_> = found
@@ -238,7 +386,7 @@ impl Index {
         // Folders are in the order of their paths, which decides the rest.
         rows.sort_by_key(|&row| {
             let (_, depth, item) = found[row];
-            let inside = !item.folded.starts_with(&needle);
+            let inside = !item.folded.starts_with(&wanted.needle);
             (inside, depth, places[row], Reverse(item.modified))
         });
         let hits = rows.into_iter().map(|row| {
@@ -249,17 +397,21 @@ impl Index {
                 package: item.package,
                 inode: item.inode,
                 modified: item.modified,
+                created: item.created,
+                added: item.added,
+                size: item.size,
             }
         });
         Results {
             hits: hits.collect(),
             indexed,
             skipped: self.skipped,
+            cut: false,
         }
     }
 }
 
-pub(super) type Update = (String, io::Result<Results>);
+pub(super) type Update = (Query, io::Result<Results>);
 
 pub(super) fn start(
     root: PathBuf,
@@ -267,8 +419,8 @@ pub(super) fn start(
     hidden: bool,
     interval: Duration,
     updates: async_channel::Sender<Update>,
-) -> io::Result<Sender<String>> {
-    let (send, requests) = mpsc::channel::<String>();
+) -> io::Result<Sender<Query>> {
+    let (send, requests) = mpsc::channel::<Query>();
     thread::Builder::new()
         .name("ferrum-search".into())
         .spawn(move || {
@@ -279,11 +431,15 @@ pub(super) fn start(
                 folders: BTreeMap::new(),
                 skipped: 0,
             };
-            let mut query = String::new();
+            let mut query = Query::default();
+            // It arrived while the whole Mac was searched.
+            let mut newer = None;
             let mut due = Instant::now();
             loop {
                 let timeout = due.saturating_duration_since(Instant::now());
-                let incoming = if query.is_empty() {
+                let incoming = if let Some(newer) = newer.take() {
+                    Ok(newer)
+                } else if query.is_empty() || query.everywhere {
                     requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 } else {
                     requests.recv_timeout(timeout)
@@ -297,6 +453,19 @@ pub(super) fn start(
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 if query.is_empty() {
+                    continue;
+                }
+                if query.everywhere {
+                    let found = everywhere::find(&query, || {
+                        newer = requests.try_iter().last().or(newer.take());
+                        newer.is_some() || updates.is_closed()
+                    });
+                    let Some(found) = found.transpose() else {
+                        continue;
+                    };
+                    if updates.force_send((query.clone(), found)).is_err() {
+                        break;
+                    }
                     continue;
                 }
                 let changed = if Instant::now() >= due || index.folders.is_empty() {
@@ -318,7 +487,11 @@ pub(super) fn start(
                 if query.is_empty() {
                     continue;
                 }
-                let result = changed.map(|_| index.find(&query));
+                if query.everywhere {
+                    newer = Some(query.clone());
+                    continue;
+                }
+                let result = changed.map(|_| index.find(query.clone()));
                 if updates.force_send((query.clone(), result)).is_err() {
                     break;
                 }
@@ -440,6 +613,58 @@ mod tests {
     }
 
     #[test]
+    fn endings_kinds_and_dates_narrow_a_search() -> io::Result<()> {
+        let root = Fixture::new("narrow")?;
+        fs::create_dir(root.0.join("pdf notes"))?;
+        let old = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for (name, aged) in [
+            ("Plan.PDF", false),
+            ("plan b.pdf", true),
+            ("plan.pdf.txt", false),
+            ("Lake.png", false),
+            ("Lake.jpg", true),
+        ] {
+            let file = File::create(root.0.join("pdf notes").join(name))?;
+            if aged {
+                file.set_modified(old)?;
+            }
+        }
+        let mut index = root.index(false)?;
+        index.refresh(&|| false)?;
+        let names = |query: Query| -> Vec<String> {
+            let hits = index.find(query).hits.into_iter();
+            hits.map(|hit| hit.path.file_name().unwrap().to_str().unwrap().to_owned())
+                .collect()
+        };
+        for text in [".pdf", "*.pdf", ".PDF", " .pdf "] {
+            assert_eq!(names(text.into()), ["plan b.pdf", "Plan.PDF"], "{text}");
+        }
+        assert_eq!(names("plan b .pdf".into()), ["plan b.pdf"]);
+        assert_eq!(names(".png .jpg".into()).len(), 2);
+        // Without a dot it is part of a name, as before.
+        assert_eq!(names("pdf".into()).len(), 4);
+        let images = Query {
+            group: Some(Group::Images),
+            ..Query::default()
+        };
+        assert_eq!(names(images.clone()), ["Lake.jpg", "Lake.png"]);
+        let recent = Query {
+            since: Some(Since::Month),
+            ..images.clone()
+        };
+        assert_eq!(names(recent.clone()), ["Lake.png"]);
+        // Both were made today, whatever their other date says.
+        let made = Query {
+            dated: Dated::Created,
+            since: Some(Since::Today),
+            ..images
+        };
+        assert_eq!(names(made).len(), 1);
+        assert!(Query::default().is_empty() && !recent.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn accents_and_kana_match_however_they_are_stored() -> io::Result<()> {
         let root = Fixture::new("accents")?;
         for name in ["Cafe\u{301} menu", "Résumé", "か\u{3099}くせい", "東京.txt"] {
@@ -522,7 +747,7 @@ mod tests {
             while Instant::now() < deadline {
                 if let Ok((query, result)) = rx.try_recv() {
                     let hits = result.unwrap().hits;
-                    if q == query
+                    if query == q.into()
                         && hits
                             .iter()
                             .map(|hit| hit.path.as_path())

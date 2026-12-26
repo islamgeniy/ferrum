@@ -241,6 +241,7 @@ impl Palette {
             rows: 12,
             list,
             frame: None,
+            filters: None,
         }
     }
 }

@@ -43,6 +43,43 @@ Click a column title to sort by it, and click again to turn the order around. �
 
 Each folder keeps its order. A folder with more than about 2,000 items shows names at once and fills in sizes and dates a moment later. Sorting it by size or date waits for them.
 
+Wide lists also show when an item was created and when it came into its folder. Right-click the column titles to choose columns. ⌃⌘7 sorts by date created and ⌃⌘4 by date added.
+
+Drag the edge of the sidebar to change its width. A double-click on the edge puts it back.
+
+## Search by name, type and date
+
+⌘F searches the folder on screen and everything in it. ⇧⌘F searches the whole Mac. The buttons below the field switch between them.
+
+- Type part of a name. An ending finds one type of file: `.pdf`, or `report .pdf` for PDFs with a name. `.png .jpg` finds both.
+- **Any kind** narrows the results to folders, images, documents, spreadsheets and so on.
+- **Any date** asks for items that were modified, created or added today or in the last 7 days, 30 days or 12 months.
+
+The search on the whole Mac asks Spotlight, so it leaves out hidden files, system files and folders that Spotlight does not index. It shows at most 5,000 results.
+
+## Previews
+
+Space shows the selected file beside the list.
+
+| File | Preview |
+| --- | --- |
+| Excel (`xlsx`), CSV | The values of each visible sheet in a table, up to 2,000 rows. No charts or colors |
+| Word, PowerPoint, old Excel (`xls`) | All pages or slides in one scroll, as Quick Look lays them out |
+| MP4, MOV, M4V, MP3, M4A, WAV, AIFF, FLAC | The player of macOS. Nothing plays until you press play |
+| PDF | The first 10 pages |
+| RTF, OpenDocument text | The text without its layout |
+| PNG, JPEG, GIF, WebP | The image |
+| HEIC, TIFF, SVG, fonts, Pages, Numbers, Keynote | One picture that macOS makes of the first page |
+| Text and code | The first 64 KB |
+
+Drag the edge of the preview to change its size. macOS cannot play MKV, AVI and WebM, so they have no preview.
+
+A document in a preview cannot run scripts or load anything from the internet, and its links do nothing.
+
+## Settings
+
+⌘, opens Settings. Choose how large the window is when Ferrum opens: as you left it, one of three sizes, or the size it has now.
+
 ## Let the second pane follow
 
 Press ⌥⌘\ and the second pane shows whatever you select in the first: what is in a folder, or the preview of a file, with the facts below. The toolbar has a **Follow** button while both panes are on screen. Press ⌥⌘\ again to stop. A second pane that Follow opened then closes.

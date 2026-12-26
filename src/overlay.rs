@@ -9,6 +9,7 @@ const FIELD: f32 = 40.;
 const STRIP: f32 = 28.;
 const TITLE: f32 = 34.;
 const FOOTER: f32 = 44.;
+pub(super) const FILTERS: f32 = 36.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Word {
@@ -136,6 +137,8 @@ pub(super) struct Parts<A> {
     pub(super) list: AnyElement,
     /// What the text is for, above the field, and buttons below the list.
     pub(super) frame: Option<(AnyElement, AnyElement)>,
+    /// Buttons below the field, and a wider panel to go with them.
+    pub(super) filters: Option<AnyElement>,
 }
 
 pub(super) fn row_height(look: Look) -> Pixels {
@@ -145,6 +148,11 @@ pub(super) fn row_height(look: Look) -> Pixels {
 /// How wide an overlay is in this window.
 pub(super) fn width(look: Look, window: &Window) -> Pixels {
     look.wide(560.).min(window.viewport_size().width - px(48.))
+}
+
+/// Search says more about each item, so it is wider.
+pub(super) fn wide(look: Look, window: &Window) -> Pixels {
+    look.wide(760.).min(window.viewport_size().width - px(48.))
 }
 
 /// How tall the list is. `top` is where the overlay starts in the window.
@@ -263,11 +271,13 @@ enum Kind {
     Choose,
     /// The second step. It has no text field.
     Confirm,
+    Settings,
 }
 
 impl Explorer {
     fn overlay_kind(&self) -> Option<Kind> {
         let open = [
+            (self.settings, Kind::Settings),
             (self.palette.is_some(), Kind::Commands),
             (self.search.is_some(), Kind::Search),
             (self.confirm.is_some(), Kind::Confirm),
@@ -285,7 +295,7 @@ impl Explorer {
             Kind::Commands => self.palette.as_ref().map(|palette| &palette.field),
             Kind::Search => self.search.as_ref().map(|search| &search.field),
             Kind::Go | Kind::Choose => self.go.as_ref().map(|go| &go.field),
-            Kind::Confirm => None,
+            Kind::Confirm | Kind::Settings => None,
         }
     }
 
@@ -303,6 +313,7 @@ impl Explorer {
         if !self.has_overlay() {
             return;
         }
+        self.settings = false;
         self.palette = None;
         self.go = None;
         self.confirm = None;
@@ -347,6 +358,7 @@ impl Explorer {
         let held = menu::held(event);
         let plain = !key.modifiers.modified();
         match key.key.as_str() {
+            "escape" if self.close_search_menu(cx) => {}
             "escape" => self.close_overlay(cx),
             "enter" if plain && held => {}
             // Option means the other pane, everywhere.
@@ -354,7 +366,7 @@ impl Explorer {
                 _ if held => {}
                 Kind::Search => self.show_result_beside(cx),
                 Kind::Go | Kind::Choose => self.open_place_beside(cx),
-                Kind::Commands | Kind::Confirm => {}
+                Kind::Commands | Kind::Confirm | Kind::Settings => {}
             },
             "enter" if plain => match kind {
                 Kind::Commands => self.choose(window, cx),
@@ -364,6 +376,7 @@ impl Explorer {
                 // never confirm what nobody has seen.
                 Kind::Choose => self.arm_place(cx),
                 Kind::Confirm => self.accept_transfer(cx),
+                Kind::Settings => {}
             },
             "up" | "down" if plain => {
                 let down = key.key == "down";
@@ -371,7 +384,7 @@ impl Explorer {
                     Kind::Commands => self.step_palette(down, cx),
                     Kind::Search => self.step_search(down, cx),
                     Kind::Go | Kind::Choose => self.step_place(down, cx),
-                    Kind::Confirm => {}
+                    Kind::Confirm | Kind::Settings => {}
                 }
             }
             "tab" if plain && matches!(kind, Kind::Go | Kind::Choose) => self.complete_place(cx),
@@ -380,8 +393,8 @@ impl Explorer {
                     self.choose_again(cx)
                 }
                 // Neither step turns into something else.
-                _ if matches!(kind, Kind::Choose | Kind::Confirm) => return false,
-                Some(id @ (Id::Search | Id::Commands | Id::GoTo)) if !held => {
+                _ if matches!(kind, Kind::Choose | Kind::Confirm | Kind::Settings) => return false,
+                Some(id @ (Id::Search | Id::SearchMac | Id::Commands | Id::GoTo)) if !held => {
                     self.switch_overlay(kind, id, window, cx)
                 }
                 Some(Id::Open) if kind == Kind::Search && !held => self.open_result(cx),
@@ -400,7 +413,8 @@ impl Explorer {
     /// Go from one overlay to another. Search and Go to Folder share the words.
     fn switch_overlay(&mut self, from: Kind, to: Id, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.overlay_field().cloned();
-        if (from, to) == (Kind::Search, Id::Search) {
+        if from == Kind::Search && matches!(to, Id::Search | Id::SearchMac) {
+            self.search_everywhere(to == Id::SearchMac, cx);
             if let Some(field) = field {
                 field.update(cx, |field, cx| field.select_all(cx));
             }
@@ -423,6 +437,11 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.settings {
+            let width = width(look(cx), window);
+            let parts = self.settings_view(window, cx);
+            return Some(self.shell(parts, None, top, width, window, cx));
+        }
         if let Some(palette) = &self.palette {
             let parts = palette.parts(self, cx);
             return Some(self.panel(parts, top, start, window, cx));
@@ -430,14 +449,14 @@ impl Explorer {
         if let Some(confirm) = &self.confirm {
             let look = look(cx);
             let parts = self.confirm_view(confirm, width(look, window), look, window, cx);
-            return Some(self.shell(parts, None, top, window, cx));
+            return Some(self.shell(parts, None, top, width(look, window), window, cx));
         }
         if let Some(go) = &self.go {
             let parts = self.go_parts(go, window, cx);
             return Some(self.panel(parts, top, start, window, cx));
         }
         let search = self.search.as_ref()?;
-        let parts = self.search_parts(search, cx);
+        let parts = self.search_parts(search, window, cx);
         Some(self.panel(parts, top, start, window, cx))
     }
 
@@ -456,9 +475,14 @@ impl Explorer {
             parts.strip
         };
         let look = look(cx);
-        let width = width(look, window);
+        let width = if parts.filters.is_some() {
+            wide(look, window)
+        } else {
+            width(look, window)
+        };
         let (title, footer) = parts.frame.unzip();
         let frame = if title.is_some() { TITLE + FOOTER } else { 0. };
+        let frame = frame + if parts.filters.is_some() { FILTERS } else { 0. };
         let height = list_height(
             parts.rows,
             look.row() + EXTRA,
@@ -515,16 +539,15 @@ impl Explorer {
         let strip = strip.render(&parts.more, width, look, window);
         let parts_of_panel = title
             .into_iter()
-            .chain([
-                field.into_any_element(),
-                strip.into_any_element(),
-                list.into_any_element(),
-            ])
+            .chain([field.into_any_element()])
+            .chain(parts.filters)
+            .chain([strip.into_any_element(), list.into_any_element()])
             .chain(footer);
         self.shell(
             parts_of_panel.collect(),
             Some(&parts.field),
             top,
+            width,
             window,
             cx,
         )
@@ -536,11 +559,11 @@ impl Explorer {
         parts: Vec<AnyElement>,
         field: Option<&Entity<TextField>>,
         top: Pixels,
+        width: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = look(cx);
-        let width = width(look, window);
         let panel = div()
             .id("overlay")
             .absolute()
@@ -583,6 +606,44 @@ impl Explorer {
             .child(panel)
             .into_any_element()
     }
+}
+
+/// A small menu. Its rows are `choice`s.
+pub(super) fn menu(id: &'static str, look: Look) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(px(190.))
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(look.border))
+        .bg(rgb(look.overlay))
+        .shadow_lg()
+        .text_size(px(13.))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(rgb(look.text))
+}
+
+/// One line of a menu, with a mark if it is chosen.
+pub(super) fn choice(
+    id: &'static str,
+    title: &'static str,
+    on: bool,
+    look: Look,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(26.))
+        .mx_1()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .hover(|s| s.bg(rgb(look.sel)).text_color(rgb(look.sel_text)))
+        .child(div().flex_none().w(px(12.)).children(on.then_some("✓")))
+        .child(title)
 }
 
 /// One row in the list of an overlay.

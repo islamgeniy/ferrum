@@ -19,6 +19,7 @@ const MENU_ONLY: &str = "MenuOnly";
 
 type Groups = &'static [&'static [Id]];
 
+const APP: Groups = &[&[Id::Settings]];
 const FILE: Groups = &[
     &[Id::NewTab],
     &[Id::NewFile, Id::NewFolder],
@@ -42,7 +43,14 @@ const FILE: Groups = &[
 const VIEW: Groups = &[
     &[Id::Split, Id::Follow, Id::Sidebar],
     &[Id::Filter, Id::Hidden, Id::Git, Id::Reload],
-    &[Id::SortName, Id::SortKind, Id::SortModified, Id::SortSize],
+    &[
+        Id::SortName,
+        Id::SortKind,
+        Id::SortModified,
+        Id::SortCreated,
+        Id::SortAdded,
+        Id::SortSize,
+    ],
     &[Id::Larger, Id::Smaller, Id::NormalSize],
     &[Id::Commands],
     &[Id::Forget],
@@ -50,7 +58,7 @@ const VIEW: Groups = &[
 const GO: Groups = &[
     &[Id::GoTo, Id::GoSidebar],
     &[Id::Back, Id::Forward, Id::Up, Id::Recover],
-    &[Id::Search, Id::ShowResult, Id::Terminal],
+    &[Id::Search, Id::SearchMac, Id::ShowResult, Id::Terminal],
 ];
 const WINDOW: Groups = &[&[Id::SwitchPane, Id::NextTab, Id::PreviousTab]];
 
@@ -160,6 +168,7 @@ pub(super) fn install(cx: &mut App) {
             "Ferrum",
             vec![
                 vec![MenuItem::action("About Ferrum", About)],
+                table(APP).remove(0),
                 vec![
                     MenuItem::action("Hide Ferrum", Hide),
                     MenuItem::action("Hide Others", HideOthers),
@@ -200,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_menu_bar_lists_every_command_once() {
-        let ids = [FILE, VIEW, GO, WINDOW].map(<[_]>::concat).concat();
+        let ids = [APP, FILE, VIEW, GO, WINDOW].map(<[_]>::concat).concat();
         for command in commands::ALL {
             let count = ids.iter().filter(|&&id| id == command.id).count();
             assert_eq!(count, 1, "{}", command.title);
