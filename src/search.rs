@@ -1,5 +1,5 @@
 //! A search owns one in-memory index. Only the worker touches the filesystem.
-use super::everywhere;
+use super::{disk, everywhere};
 use ferrum::{kinds::Group, matching::loose, order, unfinished::Names, FileKind};
 use rustix::fs::{statat, AtFlags, Dir, FileType};
 use std::{
@@ -140,6 +140,25 @@ impl Wanted {
                 .is_none_or(|group| group.holds(kind, package, name))
     }
 
+    /// Whether an item is wanted, apart from its date, and if so whether its name
+    /// starts with the text. Most names are plain ASCII, which needs no copy.
+    pub(super) fn fits(&self, name: &OsStr, kind: FileKind, package: bool) -> Option<bool> {
+        let bytes = name.as_bytes();
+        let needle = self.needle.as_bytes();
+        if bytes.is_ascii() && needle.is_ascii() {
+            let found = needle.is_empty()
+                || bytes
+                    .windows(needle.len())
+                    .any(|part| part.eq_ignore_ascii_case(needle));
+            if !found {
+                return None;
+            }
+        }
+        let folded = folded(name);
+        self.named(name, &folded, kind, package)
+            .then(|| folded.starts_with(&self.needle))
+    }
+
     fn holds(&self, item: &Item) -> bool {
         let date = match self.dated {
             Dated::Modified => item.modified,
@@ -153,7 +172,7 @@ impl Wanted {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Hit {
     /// Relative to the opted-in folder, or absolute after a search everywhere.
     pub path: PathBuf,
@@ -174,6 +193,8 @@ pub(super) struct Results {
     pub skipped: usize,
     /// There were more than anybody would read.
     pub cut: bool,
+    /// More may follow, because the disk is still being read.
+    pub reading: bool,
 }
 
 struct Item {
@@ -407,6 +428,7 @@ impl Index {
             indexed,
             skipped: self.skipped,
             cut: false,
+            reading: false,
         }
     }
 }
@@ -434,6 +456,7 @@ pub(super) fn start(
             let mut query = Query::default();
             // It arrived while the whole Mac was searched.
             let mut newer = None;
+            let mut fresh = false;
             let mut due = Instant::now();
             loop {
                 let timeout = due.saturating_duration_since(Instant::now());
@@ -456,14 +479,24 @@ pub(super) fn start(
                     continue;
                 }
                 if query.everywhere {
-                    let found = everywhere::find(&query, || {
-                        newer = requests.try_iter().last().or(newer.take());
-                        newer.is_some() || updates.is_closed()
-                    });
-                    let Some(found) = found.transpose() else {
-                        continue;
-                    };
-                    if updates.force_send((query.clone(), found)).is_err() {
+                    // Read the disk again once for each time that it is opened.
+                    if !std::mem::replace(&mut fresh, true) {
+                        disk::refresh();
+                    }
+                    let found = everywhere::find(
+                        &query,
+                        || {
+                            newer = requests.try_iter().last().or(newer.take());
+                            newer.is_some() || updates.is_closed()
+                        },
+                        |found| {
+                            let _ = updates.force_send((query.clone(), Ok(found)));
+                        },
+                    );
+                    if let Err(error) = found {
+                        let _ = updates.force_send((query.clone(), Err(error)));
+                    }
+                    if updates.is_closed() {
                         break;
                     }
                     continue;
@@ -495,6 +528,9 @@ pub(super) fn start(
                 if updates.force_send((query.clone(), result)).is_err() {
                     break;
                 }
+            }
+            if fresh {
+                disk::forget_later();
             }
         })?;
     Ok(send)

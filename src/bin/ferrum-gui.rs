@@ -31,6 +31,8 @@ use columns::{Beside, Clock, Columns};
 #[path = "../commands.rs"]
 mod commands;
 use commands::{Id, Scope};
+#[path = "../disk.rs"]
+mod disk;
 #[path = "../documents.rs"]
 mod documents;
 #[path = "../drag_drop.rs"]
