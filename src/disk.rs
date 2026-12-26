@@ -342,14 +342,22 @@ pub(super) fn refresh() {
     if READING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let started = thread::Builder::new().name("ferrum-disk".into()).spawn(|| {
-        let disk = Arc::new(whole());
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(disk);
-        READING.store(false, Ordering::SeqCst);
-    });
-    if started.is_err() {
-        READING.store(false, Ordering::SeqCst);
+    /// Says that nobody reads any more, even after a panic.
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            READING.store(false, Ordering::SeqCst);
+        }
     }
+    let done = Done;
+    // If the thread does not start, `done` is dropped with its work.
+    let _ = thread::Builder::new()
+        .name("ferrum-disk".into())
+        .spawn(move || {
+            let _done = done;
+            let disk = Arc::new(whole());
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(disk);
+        });
 }
 
 /// Forget it after a while, so that it takes no memory for the rest of the day.

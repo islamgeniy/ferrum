@@ -77,11 +77,11 @@ impl Columns {
             kind: !hidden.kind && kind >= 540.,
         };
         // The date that decides the order takes the place of the usual one.
-        for (column, shown) in [
-            (Column::Created, &mut columns.created),
-            (Column::Added, &mut columns.added),
+        for (column, shown, off) in [
+            (Column::Created, &mut columns.created, hidden.created),
+            (Column::Added, &mut columns.added, hidden.added),
         ] {
-            if sorted == column && !*shown && (both || one) {
+            if sorted == column && !*shown && !off && (both || one) {
                 (*shown, columns.modified) = (true, false);
             }
         }
@@ -563,6 +563,10 @@ mod tests {
         // The date that decides the order is always there.
         let added = shown(500., Column::Added, all);
         assert_eq!(added, (false, false, true, false));
+        // Unless somebody turned it off.
+        let mut off = all;
+        off.added = true;
+        assert_eq!(shown(500., Column::Added, off), (true, false, false, false));
         // Without one, there is room for the next.
         let no = |column| {
             let mut hidden = all;

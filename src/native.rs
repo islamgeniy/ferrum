@@ -3,7 +3,7 @@
 //!
 //! They cover whatever GPUI draws below them, so a view that was not painted in a
 //! frame, or that an overlay needs the room of, is hidden at the end of the frame.
-use super::documents::Web;
+use super::documents::{self, Web};
 use block2::Block;
 use gpui::{canvas, prelude::*, Bounds, Canvas, Pixels, Window};
 use objc2::{
@@ -229,7 +229,12 @@ extern "C-unwind" fn decide(
         let kind: NSInteger = msg_send![action, navigationType];
         let request: Retained<AnyObject> = msg_send![action, request];
         let url: Option<Retained<NSURL>> = msg_send![&*request, URL];
-        kind == OTHER && url.is_some_and(|url| url.isFileURL())
+        // The only page that Ferrum writes. Pictures in it are not navigation.
+        let page = |url: Retained<NSURL>| {
+            let name = url.lastPathComponent();
+            url.isFileURL() && name.is_some_and(|name| name.to_string() == documents::PAGE)
+        };
+        kind == OTHER && url.is_some_and(page)
     };
     answer.call((NSInteger::from(allowed),));
 }

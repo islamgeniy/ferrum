@@ -428,10 +428,18 @@ fn number(text: &str, look: Look, since_1904: bool) -> String {
             text.to_owned()
         }
     };
+    // A little less than nothing is nothing, and has no sign.
+    let fixed = |value: f64, decimals: usize| {
+        let text = format!("{value:.decimals$}");
+        match text.strip_prefix('-') {
+            Some(rest) if rest.chars().all(|c| matches!(c, '0' | '.')) => rest.to_owned(),
+            _ => text,
+        }
+    };
     match look {
-        Look::Percent(decimals) => format!("{:.decimals$}%", value * 100.),
+        Look::Percent(decimals) => format!("{}%", fixed(value * 100., decimals)),
         Look::Date => date(value, since_1904).unwrap_or_else(|| short(value)),
-        Look::Plain(Some(decimals)) => format!("{value:.decimals$}"),
+        Look::Plain(Some(decimals)) => fixed(value, decimals),
         Look::Plain(None) => short(value),
     }
 }
@@ -761,6 +769,9 @@ mod tests {
                 "{code}"
             );
         }
+        assert_eq!(number("-0.001", Look::Plain(Some(2)), false), "0.00");
+        assert_eq!(number("-0.0001", Look::Percent(0), false), "0%");
+        assert_eq!(number("-0.01", Look::Plain(Some(2)), false), "-0.01");
         assert_eq!(number("0.266666", look(10, None), false), "26.67%");
         assert_eq!(number("1e20", Look::Plain(None), false), "1e20");
         assert_eq!(number("-0", Look::Plain(None), false), "0");
