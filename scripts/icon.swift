@@ -18,14 +18,13 @@ func fill(_ c: CGContext, _ path: CGPath, _ color: CGColor) {
     c.fillPath()
 }
 
-func fill(_ c: CGContext, _ path: CGPath, top: Int, bottom: Int) {
-    let box = path.boundingBox
+func fill(_ c: CGContext, _ path: CGPath, _ top: Int, _ bottom: Int, from: CGPoint, to: CGPoint) {
     let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
                               colors: [rgb(top), rgb(bottom)] as CFArray, locations: [0, 1])!
     c.saveGState()
     c.addPath(path)
     c.clip()
-    c.drawLinearGradient(gradient, start: CGPoint(x: 0, y: box.minY), end: CGPoint(x: 0, y: box.maxY), options: [])
+    c.drawLinearGradient(gradient, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     c.restoreGState()
 }
 
@@ -39,26 +38,59 @@ func shadowed(_ c: CGContext, y: CGFloat, blur: CGFloat, alpha: CGFloat, scale: 
     c.restoreGState()
 }
 
+/// A steel F, seen from above and cut so that its face still glows. The unit is
+/// the thickness of a beam, y points up and depth away from the viewer.
+let unit: CGFloat = 84, width: CGFloat = 3.6, arm: CGFloat = 2.9, depth: CGFloat = 1.3
+let slant = cos(CGFloat.pi / 6)
+
+func point(_ x: CGFloat, _ y: CGFloat, _ away: CGFloat = 0) -> CGPoint {
+    CGPoint(x: 512 + unit * slant * (x + away - (width + depth) / 2),
+            y: 512 + unit * (2.575 - y + (x - away) / 2))
+}
+
+func shape(_ points: [CGPoint]) -> CGPath {
+    let path = CGMutablePath()
+    path.addLines(between: points)
+    path.closeSubpath()
+    return path
+}
+
+func right(_ x: CGFloat, _ y: CGFloat) -> CGPath {
+    shape([point(x, y), point(x, y + 1), point(x, y + 1, depth), point(x, y, depth)])
+}
+
+func top(_ y: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGPath {
+    shape([point(from, y), point(to, y), point(to, y, depth), point(from, y, depth)])
+}
+
 /// Draw on a 1024 point canvas with the origin at the top left. The tile
 /// follows the macOS icon grid: 824 points, centered.
 func draw(_ c: CGContext, scale: CGFloat) {
-    let indigo = rgb(0x4147BF) // The app's selection color.
+    let tile = rounded(100, 100, 824, 824, 186)
     shadowed(c, y: 10, blur: 24, alpha: 0.32, scale: scale) {
-        fill(c, rounded(100, 100, 824, 824, 186), top: 0x666DF0, bottom: 0x343AAE)
+        fill(c, tile, 0x34363F, 0x17181C, from: CGPoint(x: 0, y: 100), to: CGPoint(x: 0, y: 924))
     }
-    shadowed(c, y: 14, blur: 30, alpha: 0.28, scale: scale) {
-        let back = rounded(232, 296, 262, 160, 46).union(rounded(232, 350, 560, 380, 50))
-        fill(c, back, top: 0xC3C7F8, bottom: 0xAEB3F0)
-        fill(c, rounded(232, 412, 560, 330, 50), top: 0xFFFFFF, bottom: 0xF1F2FC)
-    }
-    for (row, length) in [246, 312, 189].enumerated() {
-        let y = 486 + 91 * CGFloat(row)
-        let selected = row == 1
-        if selected { fill(c, rounded(276, y - 41, 472, 82, 28), indigo) }
-        let ink = selected ? rgb(0xFFFFFF) : rgb(0xA9AEDB)
-        fill(c, rounded(302, y - 16, 32, 32, 10), ink)
-        fill(c, rounded(358, y - 12, CGFloat(length), 24, 12), ink)
-    }
+    // A thin rim keeps the tile visible on a dark Dock.
+    c.saveGState()
+    c.addPath(tile)
+    c.clip()
+    c.addPath(tile)
+    c.setStrokeColor(rgb(0xFFFFFF, 0.2))
+    c.setLineWidth(16)
+    c.strokePath()
+    c.restoreGState()
+
+    let side = rgb(0x565B6B), light = rgb(0xA3A9BA)
+    // From the back to the front, so that near faces cover far ones.
+    fill(c, shape([point(1, 0), point(1, 2), point(1, 2, depth), point(1, 0, depth)]), side)
+    fill(c, right(arm, 2), side)
+    fill(c, top(3, 1, arm), light)
+    fill(c, right(1, 3), side)
+    fill(c, right(width, 4), side)
+    fill(c, top(5, 0, width), light)
+    let front = shape([point(0, 0), point(1, 0), point(1, 2), point(arm, 2), point(arm, 3), point(1, 3),
+                       point(1, 4), point(width, 4), point(width, 5), point(0, 5)])
+    fill(c, front, 0xFFC25C, 0xE8470F, from: CGPoint(x: 400, y: 280), to: CGPoint(x: 470, y: 760))
 }
 
 func png(_ pixels: Int) -> Data {

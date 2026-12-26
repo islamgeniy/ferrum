@@ -414,17 +414,12 @@ impl Explorer {
         let home = std::env::home_dir();
         let name = commands::folder_name(&place.path);
         let shape = if place.offline {
-            Icon::DiskOff
+            Icon::FolderOff
         } else if place.item {
             let name = place.path.file_name().unwrap_or_default();
             icons::for_entry(commands::Kind::File, name)
         } else {
-            Icon::Folder
-        };
-        let color = match (on, shape) {
-            (true, _) => look.sel_text,
-            (_, Icon::Folder) => look.folder,
-            _ => look.text2,
+            icons::for_folder(&place.path, home.as_deref())
         };
         let quiet = if on { look.sel_text2 } else { look.text2 };
         // Two folders with the same name are easier to tell apart by their dates.
@@ -468,7 +463,7 @@ impl Explorer {
         };
         Some(
             overlay::row(("place", i), on, look)
-                .child(icon(shape, look.icon(), color))
+                .child(icons::in_row(shape, on, look))
                 .child(div().flex_none().child(name))
                 .child(
                     div()
@@ -578,7 +573,7 @@ impl Explorer {
         });
         Parts {
             field: go.field.clone(),
-            shape: Icon::Go,
+            shape: Icon::GoTo,
             hint: "Folder name or path",
             note: String::new(),
             strip,

@@ -151,13 +151,6 @@ pub(super) fn name_cell(
 /// The icon of an item, and its name or something in place of it.
 pub(super) fn icon_and(entry: &Entry, active: bool, look: Look, name: impl IntoElement) -> Div {
     let shape = icons::for_entry(commands::Kind::of(entry), &entry.name);
-    let color = if active {
-        look.sel_text
-    } else if shape == Icon::Folder {
-        look.folder
-    } else {
-        look.text2
-    };
     div()
         .flex_1()
         .min_w_0()
@@ -167,7 +160,7 @@ pub(super) fn icon_and(entry: &Entry, active: bool, look: Look, name: impl IntoE
         .pr(AFTER_NAME)
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(icon(shape, look.icon(), color))
+        .child(icons::in_row(shape, active, look))
         .child(name)
 }
 

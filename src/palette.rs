@@ -267,7 +267,15 @@ fn command_row(
     let command = id.command();
     let reason = id.blocked(state);
     let quiet = rgb(if on { look.sel_text2 } else { look.text2 });
+    let shape = if reason.is_some() && !on {
+        div()
+            .flex_none()
+            .child(icon(id.icon(), look.icon(), look.border))
+    } else {
+        icons::in_row(id.icon(), on, look)
+    };
     overlay::row(command.title, on, look)
+        .child(shape)
         .child(
             div()
                 .flex_none()

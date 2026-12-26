@@ -1,7 +1,7 @@
 //! Parts shared by the toolbar, pane headers and the bar.
 use super::{
     commands::{Id, State},
-    icons::{icon, Icon},
+    icons::{icon, painted, Icon},
     theme::{look, Look},
     *,
 };
@@ -83,7 +83,8 @@ pub(super) fn tool(id: Id, face: Face, on: bool, state: &State, look: Look) -> S
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(color))
         .child(match face {
-            Face::Icon(shape) => icon(shape, 16., color).into_any_element(),
+            Face::Icon(shape) if dim || on => icon(shape, 16., color).into_any_element(),
+            Face::Icon(shape) => painted(shape, 16., look).into_any_element(),
             Face::Text(text) => text.into_any_element(),
             Face::Toward(text, arrow) => {
                 let arrow_first = arrow == Icon::ToLeft;

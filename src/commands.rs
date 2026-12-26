@@ -47,6 +47,10 @@ macro_rules! commands {
                 match self { $(Self::$id => Box::new(actions::$id)),* }
             }
 
+            pub(super) fn icon(self) -> Icon {
+                match self { $(Self::$id => Icon::$id),* }
+            }
+
             pub(super) fn binding(self, key: &str, context: &str) -> KeyBinding {
                 match self { $(Self::$id => KeyBinding::new(key, actions::$id, Some(context))),* }
             }

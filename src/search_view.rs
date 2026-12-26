@@ -368,13 +368,6 @@ impl Explorer {
         let look = look(cx);
         let file_name = hit.path.file_name().unwrap_or_default();
         let shape = icons::for_entry(kind(hit), file_name);
-        let color = if on {
-            look.sel_text
-        } else if shape == Icon::Folder {
-            look.folder
-        } else {
-            look.text2
-        };
         let quiet = if on { look.sel_text2 } else { look.text2 };
         // Margins, the icon, the date and the space between them.
         let taken = px(2. + 12. + 16. + look.icon() + 3. * 8.) + look.wide(DATE);
@@ -399,7 +392,7 @@ impl Explorer {
             hit.is_some_and(|hit| hit.path == path).then_some(i)
         };
         overlay::row(("hit", i), on, look)
-            .child(icon(shape, look.icon(), color))
+            .child(icons::in_row(shape, on, look))
             .child(div().flex_none().child(name))
             .child(
                 div()
