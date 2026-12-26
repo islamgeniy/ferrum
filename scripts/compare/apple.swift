@@ -18,7 +18,7 @@ if words[1] == "names" {
     var items = try urls.map { try $0.resourceValues(forKeys: keys) }
     items.sort {
         let (a, b) = ($0.fileSize ?? 0, $1.fileSize ?? 0)
-        return a != b ? a > b : $0.name!.localizedStandardCompare($1.name!) == .orderedAscending
+        return a != b ? a > b : ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending
     }
     count = items.count
 }

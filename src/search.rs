@@ -127,14 +127,14 @@ impl Wanted {
         }
     }
 
-    /// Everything but the date. A name like `.env` counts as its own ending.
+    /// Everything but the date. `.env` ends in itself, so it is found too.
     fn named(&self, name: &OsStr, folded: &str, kind: FileKind, package: bool) -> bool {
         folded.contains(&self.needle)
             && (self.endings.is_empty()
                 || self
                     .endings
                     .iter()
-                    .any(|end| folded.ends_with(end.as_str()) || folded.starts_with(end.as_str())))
+                    .any(|end| folded.ends_with(end.as_str())))
             && self
                 .group
                 .is_none_or(|group| group.holds(kind, package, name))

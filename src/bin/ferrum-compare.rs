@@ -80,7 +80,12 @@ fn fresh(folder: &Path, name: &str) {
     assert!(inbox.recv_blocking().unwrap().1.unwrap().hits.is_empty());
     std::fs::write(root.join(format!("{name}.txt")), "").unwrap();
     let start = Instant::now();
-    while inbox.recv_blocking().unwrap().1.unwrap().hits.is_empty() {}
+    while inbox.recv_blocking().unwrap().1.unwrap().hits.is_empty() {
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "The new file was never found"
+        );
+    }
     println!("{:.3} 1", ms(start));
 }
 

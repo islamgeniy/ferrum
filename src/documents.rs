@@ -134,6 +134,9 @@ pub(super) struct Web {
     _files: Scratch,
 }
 
+/// What Quick Look calls the page.
+pub(super) const PAGE: &str = "Preview.html";
+
 /// Nothing in the page can run or load from anywhere else.
 const RULES: &str = concat!(
     r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; "#,
@@ -162,10 +165,10 @@ pub(super) fn web(path: &Path) -> io::Result<Option<Web>> {
     let Some(folder) = fs::read_dir(&files.0)?.flatten().next() else {
         return Ok(None);
     };
-    let file = folder.path().join("Preview.html");
+    let file = folder.path().join(PAGE);
     let html = match some(&file, TEXT) {
         Ok(html) if html.len() <= TEXT => String::from_utf8_lossy(&html).into_owned(),
-        Ok(_) => return Ok(None),
+        Ok(_) => return Err(too_large()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -181,6 +184,11 @@ pub(super) fn web(path: &Path) -> io::Result<Option<Web>> {
     }))
 }
 
+fn too_large() -> io::Error {
+    let why = "The preview of this file is too large to show";
+    io::Error::new(io::ErrorKind::Unsupported, why)
+}
+
 /// A PNG of the first page, the first moment of a video or the whole picture.
 /// None if macOS has none.
 pub(super) fn picture(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -191,7 +199,10 @@ pub(super) fn picture(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> 
         .arg(path))?;
     for entry in fs::read_dir(&scratch.0)? {
         let path = entry?.path();
-        if path.extension() == Some(OsStr::new("png")) && path.metadata()?.size() <= limit as u64 {
+        if path.extension() == Some(OsStr::new("png")) {
+            if path.metadata()?.size() > limit as u64 {
+                return Err(too_large());
+            }
             return some(&path, limit).map(Some);
         }
     }
@@ -276,7 +287,7 @@ impl Owned {
     fn new(object: Ref) -> io::Result<Self> {
         // Releasing null ends the app, so it must never get into an `Owned`.
         if object.is_null() {
-            return Err(io::Error::other("This PDF is damaged"));
+            return Err(io::Error::other("macOS could not open or draw this PDF"));
         }
         Ok(Self(object))
     }
@@ -412,6 +423,10 @@ mod tests {
         let drawing = folder.join("-a.svg");
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
         fs::write(&drawing, svg).unwrap();
+        assert!(
+            picture(&drawing, 10).is_err(),
+            "too large is not the same as none"
+        );
         let png = picture(&drawing, 1 << 20).unwrap().unwrap();
         assert!(png.starts_with(b"\x89PNG"));
         assert!(letter(&folder.join("missing.docx"), 10).is_err());

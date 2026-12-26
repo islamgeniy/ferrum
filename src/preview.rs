@@ -460,15 +460,17 @@ impl Glance {
             Some(Ok(Content::Pages(_, 1))) => "1 page".into(),
             Some(Ok(Content::Pages(_, count))) => format!("{count} pages"),
             Some(Ok(Content::Table(table))) => {
+                let shown = table.rows.iter();
+                let shown = shown.filter(|row| matches!(row, Row::Cells(..))).count();
                 let sheets = match table.sheets {
                     0 | 1 => String::new(),
                     count => format!("{count} sheets"),
                 };
                 match (table.cut, sheets.is_empty()) {
                     (false, _) => sheets,
-                    (true, true) => format!("First {} rows", bar::grouped(sheets::ROWS)),
+                    (true, true) => format!("First {} rows", bar::grouped(shown)),
                     (true, false) => {
-                        format!("{sheets}, first {} rows", bar::grouped(sheets::ROWS))
+                        format!("{sheets}, first {} rows", bar::grouped(shown))
                     }
                 }
             }
@@ -591,6 +593,8 @@ impl Glance {
         let date = |time: i64| clock.say(time, false);
         let first = match (subject.kind, subject.size) {
             (Kind::File, Some(size)) => Some(("Size", columns::bytes(size))),
+            // Its kind has a line of its own.
+            (Kind::File, None) => None,
             (Kind::Folder, _) => {
                 let inside = inside.or_else(|| report.inside.clone());
                 inside.map(|inside| ("Inside", inside))
