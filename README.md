@@ -22,7 +22,7 @@ Run `cargo run --release --features gui --bin ferrum-gui -- .` with stable Rust 
 
 Use ↑, ↓, Page Up, Page Down, Home and End to select, Return or → to enter a folder, and ⌘↑, ← or Backspace to go up. Click an ancestor in the path to jump there. Ferrum selects the folder you came from. Click a row to select it or double-click to open it. Press ⌘. to toggle dotfiles and ⌘R to reload. If the initial folder is unavailable, go up or retry.
 
-The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all.
+The menu bar lists every command with its shortcut. A command is dimmed when it cannot run, for example **Show Package Contents** on a plain file. Folder commands are also dimmed in search and Commands, and while a question is open. In search, Commands and name dialogs, use the Edit menu or its shortcuts to cut, copy, paste and select all. In the list, Copy, Paste and Select All are about files.
 
 ## The window
 
@@ -51,11 +51,24 @@ The second pane only shows. It keeps its own folder underneath, and nothing can 
 
 Follow reads a folder 120 milliseconds after the last key, with a worker of its own, so a very large folder does not slow the first pane down. It needs a window at least 600 points wide. On a network drive it is off.
 
+## Select several items
+
+- Hold Shift with an arrow key, Page Up, Page Down, Home or End to select everything on the way. Going back takes items out again. Shift with a click selects everything up to that row.
+- ⌘ with a click adds one item or takes it out. The last selected item stays.
+- ⌘A selects everything in the list. With a filter, that is only what the filter shows.
+- An arrow key, a letter, a click or Escape goes back to one item. A right-click on a selected row keeps the selection.
+
+The bar says how many items are selected and how large the files among them are. The size of a folder is not known, so it is left out. An outline marks the row that the keys move from. The preview and Follow show that item.
+
+An item that the filter hides leaves the selection and does not come back when the filter goes. Neither does one that was renamed, replaced or removed in the meantime, and no other item takes its place. Opening another folder starts with one item.
+
+Copy, Move and Trash act on all selected items. Rename, Open and the other commands for an item work on one at a time. With several selected they do nothing and say so. A drag that starts on a selected row takes all of them along.
+
 ## Find a name in the list
 
 Type the first letters of a name to jump to it. If nothing starts with them, Ferrum looks for them inside names. ↑ and ↓ then go through the matches. The letters clear 1.5 seconds after the last one.
 
-Press ⌥⌘F to filter. The list then shows only names that have the text in them. The filter stays until you press Escape or leave the folder. A hidden item is never selected, so no command can change something you do not see. Typing letters takes them as the keyboard sends them. The filter also takes composed text, such as Japanese.
+Press ⌥⌘F to filter. The list then shows only names that have the text in them. The filter stays until you press Escape or leave the folder. A hidden item is never selected, so no command can change something you do not see. Press ⌥⌘F again to select the text and type another one. Typing letters takes them as the keyboard sends them. The filter also takes composed text, such as Japanese.
 
 Case and accents make no difference, so `resume` finds `Résumé`.
 
@@ -158,30 +171,37 @@ The graphical browser labels macOS packages such as applications as Package. Sel
 
 ## Drag and drop
 
-Drag one file, link or folder from Finder or a Ferrum row onto a folder row, or onto the background of another pane. Ferrum then shows both paths. Press Return or choose Copy to keep the original, or Cancel to do nothing. An existing name blocks the copy. A dropped symlink stays a link. For moves, use ⇧⌘M. Dragging out to Finder and multi-item drops are unsupported.
+Drag files, links and folders from Finder or from Ferrum rows onto a folder row, or onto the background of another pane. A drag from a selected row takes the whole selection, and from another row only that item. Ferrum then shows both paths. Press Return or choose Copy to keep the original, or Cancel to do nothing. An existing name blocks the copy. A dropped symlink stays a link. For moves, use ⇧⌘M. Dragging out to Finder is unsupported.
 
 ## File actions on macOS
 
-Select one item and use a shortcut, the right-click menu or ⌘K.
+Select one or more items and use a shortcut, the right-click menu or ⌘K.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘N / ⇧⌘N | Create a file / folder in the current directory |
-| ⌘Return | Rename the selected item in place |
+| ⌘Return | Rename the selected item in its row |
 | ⌘D / ⇧⌘M | Copy / move to another folder, in two steps |
+| ⌘C / ⌘V | Put files on the clipboard / paste them into this folder |
 | ⌘Delete | Confirm sending the selection to the macOS Trash |
 
 A copy or move first asks for the folder. The list starts with the folder in the other pane, which its header marks as **Copy target**, then has your pinned and recent folders. Type to find another one, or choose **Browse…** for the macOS panel. ⌥Return only looks at the folder in the other pane.
 
-The second step shows both full paths and checks whether the name is free. Press Return to start, or ⌘D to choose another folder. Holding Return in the first step never starts anything, and neither does a double-click. The destination is checked again when you confirm. If the other pane is still loading or its folder is unavailable, the command says so instead.
+The second step shows both full paths and checks whether the name is free. Press Return to start, or ⌘D to choose another folder. Holding Return in the first step never starts anything, and neither does a double-click. The destination is checked again when you confirm. With several items it shows the folders, the names and the size. One name that is taken blocks all of them, and the message says which. If the other pane is still loading or its folder is unavailable, the command says so instead.
 
 Once you confirm a copy or move, you can go on working in any tab. The bar shows what is running and for how long, and then the result. A finished change never moves your selection, scrolls the list or closes a search. New items are marked **Arrived** or **New** in the date column until you move the selection there. Press ⌘J or **Show** to go to the last result. If its folder is not open, it opens in the other pane.
 
+⌘Return turns the name into a text field in its row, with the part before the extension selected. Return renames the item. Escape or a click elsewhere keeps the old name. If the name is taken or not possible, the field stays open and the bar says why. While you type, all keys belong to the field. If the item is renamed, replaced or removed in the meantime, the field closes and nothing is renamed.
+
+⌘C puts the selected items on the clipboard, where Finder can paste them too. ⌘V pastes files that were copied in Ferrum, Finder or another app. It shows the second step of a copy first, so nothing is written before you confirm. If the clipboard has text and a filter is open, ⌘V puts the text into the filter. Files are not cut. Use ⇧⌘M to move them.
+
+Before several items are changed, each one is checked again. If one of them was replaced in the meantime, nothing happens to any of them. The items are then changed one after another. If one fails, the rest are not started, and the bar lists what was copied, moved or trashed and what was not.
+
 Several changes can run at once, but never on the same item, on items inside it or on a folder around it. Such a command says what it is waiting for. An item that is still being copied does not appear in lists or in search. If you close the window or quit while something is running, Ferrum closes once it is done. A key press or click keeps it open, and so does a failure.
 
-Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After an item is moved away or sent to Trash, the selection stays at the same row. A symlink is handled as a link. Trash has no permanent deletion fallback.
+Cancel or press Escape to leave the filesystem unchanged. A copy or move keeps the original name, with its accents stored the same way, and rejects a destination that already exists. To resolve a conflict, rename the source or choose another destination. Rename can change only the capitalization of a name. After items are moved away or sent to Trash, the next item is selected. A symlink is handled as a link. Trash has no permanent deletion fallback.
 
-The Trash question starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
+The Trash question names the items, or the first ten of them and how many more there are. It starts on Cancel. Return, Escape and Space cancel, and holding a key does nothing. To confirm from the keyboard, press Tab or an arrow key. The button then reads **Move to Trash (Space)**. Press Space.
 
 The app checks the selected item and its parent again before acting. Concurrent changes can still race path-based macOS calls. Avoid changing the same item in another app during an operation. If a large transfer fails, inspect both folders before retrying.
 
@@ -209,7 +229,7 @@ cargo clippy --features gui --all-targets -- -D warnings
 cargo test --features gui
 ```
 
-Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The preview and Follow show items with `src/preview.rs`. The rules for the width of panes, the preview and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
+Keep filesystem logic in `src/lib.rs`, reading in `src/read.rs`, sorting in `src/order.rs` and background scheduling in `src/scan.rs`. Search, Go to Folder, Commands and both steps of a copy share `src/overlay.rs` and the text field in `src/field.rs`. The preview and Follow show items with `src/preview.rs`. A selection of several items is in `src/several.rs`, files on the clipboard in `src/clipboard.rs` and renaming in the list in `src/naming.rs`. The rules for the width of panes, the preview and the sidebar are in `src/arrange.rs`, and what is saved is in `src/state.rs`. One function per overlay returns both the words above the list and what Return does. Commands for the graphical browser are defined once, in `src/commands.rs`. The menu bar, ⌘K, shortcuts, right-click menus and buttons read that table. The terminal adapter in `src/main.rs` shares the scanner with the GPUI window in `src/bin/ferrum-gui.rs`. A background worker reads and sorts directories. In an interactive terminal, you can select another folder from the displayed list while a scan is running. Only the latest accepted request can update the listing or show a scan error. The worker finishes its current scan before starting the latest queued request. Piped commands run in order. See the [100,000-entry release benchmark](BENCHMARK.md) for measurements and reproduction steps.
 
 See the [milestone map](MILESTONES.md) for acceptance criteria and [GitHub milestones](https://github.com/islamgeniy/ferrum/milestones) for tracking.
 

@@ -293,6 +293,11 @@ impl Explorer {
         self.overlay_kind().is_some()
     }
 
+    /// An overlay or a new name has the keys, and Tab belongs to it.
+    pub(super) fn typing(&self) -> bool {
+        self.has_overlay() || self.naming.is_some()
+    }
+
     /// The list behind it gets the keys back.
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
         if !self.has_overlay() {

@@ -247,11 +247,7 @@ impl Workspace {
         for tab in tabs {
             let affected = tab.read(cx).browser.current().is_some_and(|folder| {
                 let path = folder.path();
-                event.folders.iter().any(|folder| folder == path)
-                    || event
-                        .gone
-                        .as_ref()
-                        .is_some_and(|gone| path.starts_with(gone))
+                event.folders.contains(path) || event.gone.iter().any(|gone| path.starts_with(gone))
             });
             if affected {
                 tab.update(cx, |view, cx| view.refresh_quietly(cx));
@@ -531,8 +527,8 @@ impl Workspace {
                 .filter(|c| c.scope == Scope::Window && tab.item_menu.is_none())
                 .filter(|c| match c.id {
                     // In the sidebar, Tab goes back to the list.
-                    Id::SwitchPane => self.split && !tab.has_overlay() && !self.sidebar.focused,
-                    Id::GoSidebar => !tab.has_overlay(),
+                    Id::SwitchPane => self.split && !tab.typing() && !self.sidebar.focused,
+                    Id::GoSidebar => !tab.typing(),
                     _ => true,
                 })
             else {
@@ -542,7 +538,7 @@ impl Workspace {
                     .ok()
                     .filter(|number| (1..=9).contains(number));
                 let bare = gpui::Modifiers::command() == key.modifiers;
-                let free = tab.item_menu.is_none() && !tab.has_overlay() && !tab.busy;
+                let free = tab.item_menu.is_none() && !tab.typing() && !tab.busy;
                 if let Some(number) = number.filter(|_| bare && free) {
                     if !menu::held(event) {
                         self.open_pin(number, window, cx);
@@ -1058,7 +1054,7 @@ impl Workspace {
             return bar.child(
                 line.child(icon(Icon::Running, 14., look.accent))
                     .child(doing)
-                    .child(name(item))
+                    .child(name(&item))
                     .when_some(place.filter(|_| wide), |d, place| {
                         d.child(format!("to {place}"))
                     })

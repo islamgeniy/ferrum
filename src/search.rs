@@ -604,7 +604,7 @@ mod tests {
             folders: BTreeMap::new(),
             skipped: 0,
         };
-        let copy = ferrum::unfinished::hide(&root.join("half.mov"));
+        let copy = ferrum::unfinished::hide([root.join("half.mov").as_path()]);
         fs::write(root.join("half.mov"), "part")?;
         index.refresh(&|| false)?;
         assert!(index.find("half").hits.is_empty());

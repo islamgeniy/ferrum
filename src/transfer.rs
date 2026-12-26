@@ -1,14 +1,14 @@
 //! Copy and Move in two steps: choose a folder, then look at both paths and
-//! confirm. A dropped item starts at the second step.
+//! confirm. Dropped items start at the second step.
 use super::{
     overlay::{Strip, Word},
     theme::Look,
-    work::Request,
+    work::{Claim, Request, Step},
     *,
 };
-use ferrum::operations::Operation;
+use ferrum::{operations::Operation, unfinished::fold};
 use gpui::{AnyElement, Task};
-use std::{fs, os::unix::fs::MetadataExt};
+use std::{collections::HashSet, fs, os::unix::fs::MetadataExt, sync::Arc};
 
 type Identity = (u64, u64);
 
@@ -21,9 +21,24 @@ pub(super) struct Source {
     pub(super) inode: u64,
 }
 
+impl Source {
+    pub(super) fn name(&self) -> String {
+        commands::folder_name(&self.path)
+    }
+
+    /// The item, if it is still the one that somebody chose.
+    fn read(&self) -> Option<fs::Metadata> {
+        let item = fs::symlink_metadata(&self.path).ok()?;
+        let parent = self.path.parent()?.metadata().ok()?;
+        let same = (parent.dev(), parent.ino()) == self.parent && item.ino() == self.inode;
+        same.then_some(item)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Transfer {
-    pub(super) source: Source,
+    /// Never empty. They may be many, so clones share them.
+    pub(super) sources: Arc<[Source]>,
     pub(super) moves: bool,
 }
 
@@ -44,56 +59,87 @@ impl Transfer {
         }
     }
 
+    fn several(&self) -> bool {
+        self.sources.len() > 1
+    }
+
+    /// The name of the item, or how many there are.
     pub(super) fn name(&self) -> String {
-        commands::folder_name(&self.source.path)
+        match &self.sources[..] {
+            [source] => source.name(),
+            sources => bar::items(sources.len()),
+        }
     }
 
-    /// The folder that has the item now.
-    fn home(&self) -> String {
-        self.source
-            .path
-            .parent()
-            .map(commands::folder_name)
-            .unwrap_or_default()
+    /// The folder that has all of them now.
+    fn home(&self) -> Option<&Path> {
+        let home = self.sources.first()?.path.parent()?;
+        let mut others = self.sources.iter().skip(1);
+        others
+            .all(|source| source.path.parent() == Some(home))
+            .then_some(home)
     }
 
-    fn operation(&self, folder: &Path) -> Option<Operation> {
-        let target = folder.join(self.source.path.file_name()?);
-        let source = self.source.path.clone();
-        Some(if self.moves {
-            Operation::Move(source, target)
-        } else {
-            Operation::Copy(source, target)
-        })
+    fn operations(&self, folder: &Path) -> Vec<Operation> {
+        let operation = |source: &Source| {
+            let target = folder.join(source.path.file_name()?);
+            let source = source.path.clone();
+            Some(if self.moves {
+                Operation::Move(source, target)
+            } else {
+                Operation::Copy(source, target)
+            })
+        };
+        self.sources.iter().filter_map(operation).collect()
+    }
+
+    fn request(&self, ready: &Ready) -> Request {
+        let steps = self.operations(&ready.folder).into_iter();
+        let steps = steps.zip(self.sources.iter());
+        Request {
+            steps: steps
+                .map(|(operation, source)| Step {
+                    operation,
+                    directory_id: source.parent,
+                    inode: Some(source.inode),
+                })
+                .collect(),
+            destination_id: Some(ready.id),
+        }
     }
 }
 
 /// What the check of a destination found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Ready {
-    /// Where the item goes, without links.
+    /// Where the items go, without links.
     folder: PathBuf,
     id: Identity,
-    /// A line about the item: a label and a text.
-    about: (&'static str, String),
+    /// Lines about the items: a label and a text.
+    about: Vec<(&'static str, String)>,
+    /// To find out quickly whether a running change uses the same items.
+    claim: Arc<Claim>,
 }
 
-/// Look at the item and its destination. Err says why nothing can happen. This
-/// reads both, so it runs on a worker.
+/// Look at the items and their destination. Err says why nothing can happen. One
+/// problem with one item stops all of them. This reads them, so it runs on a
+/// worker.
 fn check(transfer: &Transfer, folder: &Path) -> Result<Ready, String> {
     let here = commands::folder_name(folder);
     let missing = |_: io::Error| format!("{here} is not available.");
-    let changed = || "The item changed. Reload its folder and start again.".to_owned();
-    let source = &transfer.source;
-    let item = fs::symlink_metadata(&source.path).map_err(|_| changed())?;
-    let parent = source
-        .path
-        .parent()
-        .and_then(|parent| parent.metadata().ok());
-    if parent.map(|parent| (parent.dev(), parent.ino())) != Some(source.parent)
-        || item.ino() != source.inode
-    {
-        return Err(changed());
+    let several = transfer.several();
+    // With one item, there is no need to say which.
+    let which = |source: &Source, one: &str| match several {
+        true => source.name(),
+        false => one.to_owned(),
+    };
+    let mut items = Vec::with_capacity(transfer.sources.len());
+    for source in transfer.sources.iter() {
+        let changed = || {
+            let which = which(source, "The item");
+            format!("{which} changed. Reload its folder and start again.")
+        };
+        items.push((source, source.read().ok_or_else(changed)?));
     }
     let folder = folder.canonicalize().map_err(missing)?;
     let meta = folder.metadata().map_err(missing)?;
@@ -101,24 +147,46 @@ fn check(transfer: &Transfer, folder: &Path) -> Result<Ready, String> {
         return Err(format!("{here} is not a folder."));
     }
     let id = (meta.dev(), meta.ino());
-    if id == source.parent {
-        return Err("The item is already in this folder.".into());
-    }
-    let itself = |above: &Path| {
-        let above = above.metadata();
-        above.is_ok_and(|above| (above.dev(), above.ino()) == (item.dev(), item.ino()))
-    };
-    if item.is_dir() && folder.ancestors().any(itself) {
-        return Err("A folder cannot go inside itself.".into());
+    let above: Vec<Identity> = folder
+        .ancestors()
+        .filter_map(|above| above.metadata().ok())
+        .map(|above| (above.dev(), above.ino()))
+        .collect();
+    let mut names = HashSet::new();
+    let mut taken = Vec::new();
+    for (source, item) in &items {
+        if id == source.parent {
+            let which = which(source, "The item");
+            return Err(format!("{which} is already in this folder."));
+        }
+        if item.is_dir() && above.contains(&(item.dev(), item.ino())) {
+            let which = which(source, "A folder");
+            return Err(format!("{which} cannot go inside itself."));
+        }
+        let name = source.path.file_name().unwrap_or_default();
+        if !names.insert(fold(Path::new(name))) {
+            return Err(format!("Two of the items are named {}.", source.name()));
+        }
+        match fs::symlink_metadata(folder.join(name)) {
+            Ok(other) => taken.push((source, item, other)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(recovery::describe(&here, &error)),
+        }
     }
     let clock = Clock::now();
     let date = |meta: &fs::Metadata| {
         let nanoseconds = meta.mtime().saturating_mul(1_000_000_000);
         clock.mention(nanoseconds.saturating_add(meta.mtime_nsec()), false)
     };
-    let name = source.path.file_name().ok_or_else(changed)?;
-    match fs::symlink_metadata(folder.join(name)) {
-        Ok(other) => {
+    match &taken[..] {
+        [] => {}
+        [(source, ..)] if several => {
+            return Err(format!(
+                "{here} already has an item named {}.",
+                source.name()
+            ));
+        }
+        [(_, item, other)] => {
             let age =
                 match (other.mtime(), other.mtime_nsec()).cmp(&(item.mtime(), item.mtime_nsec())) {
                     _ if !(other.is_file() && item.is_file()) => "",
@@ -128,25 +196,44 @@ fn check(transfer: &Transfer, folder: &Path) -> Result<Ready, String> {
                 };
             return Err(format!(
                 "{here} already has an item with this name, {age}from {}.",
-                date(&other)
+                date(other)
             ));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(recovery::describe(&here, &error)),
+        _ => {
+            let names: Vec<_> = taken.iter().map(|(source, ..)| source.name()).collect();
+            let names = bar::names(&names, 3);
+            return Err(format!("{here} already has items named {names}."));
+        }
     }
-    let about = if item.is_dir() {
-        let count = fs::read_dir(&source.path).map(Iterator::count);
-        (
-            "Inside",
-            count.map_or_else(|_| "Not known".into(), bar::items),
-        )
-    } else if item.is_symlink() {
-        ("Kind", "Link. It stays a link.".into())
-    } else {
-        let size = columns::bytes(item.len());
-        ("Size", format!("{size}, modified {}", date(&item)))
+    let about = match &items[..] {
+        [(source, item)] if item.is_dir() => {
+            let count = fs::read_dir(&source.path).map(Iterator::count);
+            let count = count.map_or_else(|_| "Not known".into(), bar::items);
+            vec![("Inside", count)]
+        }
+        [(_, item)] if item.is_symlink() => vec![("Kind", "Link. It stays a link.".into())],
+        [(_, item)] => {
+            let size = columns::bytes(item.len());
+            vec![("Size", format!("{size}, modified {}", date(item)))]
+        }
+        _ => {
+            let names: Vec<_> = transfer.sources.iter().map(Source::name).collect();
+            let sizes = items.iter().map(|(_, item)| {
+                let size = item.is_file().then_some(item.len());
+                (item.is_dir(), size)
+            });
+            let size = several::weigh(sizes).map(|size| ("Size", size));
+            let names = ("Items", bar::names(&names, 5));
+            [names].into_iter().chain(size).collect()
+        }
     };
-    Ok(Ready { folder, id, about })
+    let claim = Arc::new(Claim::of(&transfer.operations(&folder)));
+    Ok(Ready {
+        folder,
+        id,
+        about,
+        claim,
+    })
 }
 
 /// The second step.
@@ -160,8 +247,9 @@ pub(super) struct Confirm {
     _work: Task<()>,
 }
 
-/// What Return does now. `clash` is a running change that uses the same items.
-fn intent(confirm: &Confirm, clash: Option<String>) -> Strip<Operation> {
+/// What Return does now: use this folder, or nothing. `clash` is a running change
+/// that uses the same items.
+fn intent(confirm: &Confirm, clash: Option<String>) -> Strip<PathBuf> {
     let transfer = &confirm.transfer;
     let nothing = || {
         Strip::nothing(format!(
@@ -174,13 +262,13 @@ fn intent(confirm: &Confirm, clash: Option<String>) -> Strip<Operation> {
         Some(Err(_)) => nothing(),
         Some(Ok(_)) if clash.is_some() => nothing(),
         Some(Ok(ready)) => {
-            let Some(operation) = transfer.operation(&ready.folder) else {
-                return nothing();
-            };
-            let (now, home) = if transfer.moves {
-                ("Move it now. It leaves ", transfer.home())
-            } else {
-                ("Copy it now. The original stays in ", transfer.home())
+            let home = transfer.home().map(commands::folder_name);
+            let home = home.unwrap_or_else(|| "their folders".into());
+            let now = match (transfer.moves, transfer.several()) {
+                (true, false) => "Move it now. It leaves ",
+                (true, true) => "Move them now. They leave ",
+                (false, false) => "Copy it now. The original stays in ",
+                (false, true) => "Copy them now. The originals stay in ",
             };
             Strip::does(
                 vec![
@@ -188,7 +276,7 @@ fn intent(confirm: &Confirm, clash: Option<String>) -> Strip<Operation> {
                     Word::Name(home),
                     Word::Plain(".".into()),
                 ],
-                operation,
+                ready.folder.clone(),
             )
         }
     }
@@ -245,8 +333,7 @@ impl Explorer {
         let Some(Ok(ready)) = &confirm.check else {
             return None;
         };
-        let operation = confirm.transfer.operation(&ready.folder)?;
-        self.work.read(cx).clash(&operation)
+        self.work.read(cx).clash(&ready.claim)
     }
 
     /// Return or the button. The destination is checked once more, because it may
@@ -256,9 +343,9 @@ impl Explorer {
             return;
         };
         let clash = self.clash(confirm, cx);
-        let Some(operation) = intent(confirm, clash).action else {
+        if intent(confirm, clash).action.is_none() {
             return;
-        };
+        }
         let (transfer, folder) = (confirm.transfer.clone(), confirm.folder.clone());
         let before = confirm.check.clone();
         let work = self.check_transfer(&transfer, &folder, cx, move |this, check, cx| {
@@ -281,15 +368,9 @@ impl Explorer {
                     return;
                 }
             };
-            let source = confirm.transfer.source.clone();
+            let request = confirm.transfer.request(&ready);
             let what = confirm.transfer.verb();
             this.close_overlay(cx);
-            let request = Request {
-                operation,
-                directory_id: source.parent,
-                inode: Some(source.inode),
-                destination_id: Some(ready.id),
-            };
             this.answered(what, Ok(Some(request)), cx);
         });
         if let Some(confirm) = &mut self.confirm {
@@ -323,7 +404,17 @@ impl Explorer {
             Some(Ok(ready)) => &ready.folder,
             _ => &confirm.folder,
         };
-        let name = transfer.source.path.file_name().unwrap_or_default();
+        // One item has a path of its own. Several share the paths of the folders.
+        let (from, to_line) = match &transfer.sources[..] {
+            [source] => {
+                let name = source.path.file_name().unwrap_or_default();
+                (short(&source.path), short(&to.join(name)))
+            }
+            _ => {
+                let home = transfer.home().map(short);
+                (home.unwrap_or_else(|| "Several folders".into()), short(to))
+            }
+        };
         let line = |label: &'static str, text: String, bold: bool| {
             div()
                 .flex()
@@ -351,13 +442,19 @@ impl Explorer {
             (Some(Ok(_)), _) => (
                 Icon::Done,
                 look.ok,
-                format!("{here} has no item with this name."),
+                match transfer.several() {
+                    true => format!("{here} has no items with these names."),
+                    false => format!("{here} has no item with this name."),
+                },
             ),
         };
         let about = match &confirm.check {
-            Some(Ok(ready)) => Some(line(ready.about.0, ready.about.1.clone(), false)),
-            _ => None,
+            Some(Ok(ready)) => ready.about.as_slice(),
+            _ => &[],
         };
+        let about = about
+            .iter()
+            .map(|(label, text)| line(label, text.clone(), false));
         let details = div()
             .flex()
             .flex_col()
@@ -365,8 +462,8 @@ impl Explorer {
             .px(px(14.))
             .py(px(12.))
             .line_height(look.names() + px(5.))
-            .child(line("From", short(&transfer.source.path), false))
-            .child(line("To", short(&to.join(name)), true))
+            .child(line("From", from, false))
+            .child(line("To", to_line, true))
             .children(about)
             .child(
                 div()
@@ -450,14 +547,21 @@ mod tests {
         }
 
         fn transfer(&self, name: &str, moves: bool) -> Transfer {
-            let path = self.0.join(name);
-            let parent = path.parent().unwrap().metadata().unwrap();
-            Transfer {
-                source: Source {
+            self.several(&[name], moves)
+        }
+
+        fn several(&self, names: &[&str], moves: bool) -> Transfer {
+            let source = |name: &&str| {
+                let path = self.0.join(name);
+                let parent = path.parent().unwrap().metadata().unwrap();
+                Source {
                     inode: path.symlink_metadata().unwrap().ino(),
                     parent: (parent.dev(), parent.ino()),
                     path,
-                },
+                }
+            };
+            Transfer {
+                sources: names.iter().map(source).collect(),
                 moves,
             }
         }
@@ -480,7 +584,7 @@ mod tests {
         let notes = root.transfer("notes", false);
         let ready = check(&notes, &path("target")).unwrap();
         assert_eq!(ready.folder, path("target"));
-        assert_eq!(ready.about.0, "Size");
+        assert_eq!(ready.about[0].0, "Size");
         // A link leads to the folder itself.
         assert_eq!(
             check(&notes, &path("shortcut")).unwrap().folder,
@@ -493,7 +597,7 @@ mod tests {
         let album = root.transfer("album", true);
         assert!(why(&album, "album").contains("inside itself"));
         assert!(why(&album, "album/inside").contains("inside itself"));
-        assert_eq!(check(&album, &path("target")).unwrap().about.1, "1 item");
+        assert_eq!(check(&album, &path("target")).unwrap().about[0].1, "1 item");
 
         // A name that is taken blocks it, even by a link that leads nowhere.
         fs::write(path("target/notes"), "other")?;
@@ -509,6 +613,51 @@ mod tests {
         assert!(why(&notes, "target").contains("changed"));
         fs::write(path("notes"), "replacement")?;
         assert!(why(&notes, "target").contains("changed"));
+        Ok(())
+    }
+
+    #[test]
+    fn one_problem_stops_all_items() -> io::Result<()> {
+        let root = Fixture::new("several")?;
+        let path = |name: &str| root.0.join(name);
+        fs::create_dir_all(path("album/inside"))?;
+        fs::create_dir(path("target"))?;
+        for name in ["a", "b", "c", "d", "e", "album/a"] {
+            fs::write(path(name), name)?;
+        }
+        let all = root.several(&["a", "b", "c", "d", "e", "album"], false);
+        let ready = check(&all, &path("target")).unwrap();
+        let about = ready
+            .about
+            .iter()
+            .map(|(label, text)| format!("{label} {text}"));
+        assert_eq!(
+            about.collect::<Vec<_>>(),
+            ["Items a, b, c, d, e and album", "Size 5 B without folders"]
+        );
+        assert_eq!((all.name(), all.home()), ("6 items".into(), Some(&*root.0)));
+        let request = all.request(&ready);
+        assert_eq!(request.steps.len(), 6);
+        let last = &request.steps[5];
+        assert_eq!(last.operation.target(), Some(&*path("target/album")));
+        assert_eq!(last.inode, Some(path("album").metadata()?.ino()));
+        assert_eq!(request.destination_id, Some(ready.id));
+
+        // The message names the items in the way.
+        let why = |transfer: &Transfer, to: &str| check(transfer, &path(to)).unwrap_err();
+        fs::write(path("target/C"), "other")?;
+        assert!(why(&all, "target").ends_with("already has an item named c."));
+        fs::write(path("target/e"), "other")?;
+        assert!(why(&all, "target").ends_with("already has items named c and e."));
+        assert_eq!(why(&all, "album"), "album cannot go inside itself.");
+        assert_eq!(why(&all, ""), "a is already in this folder.");
+        // Items from two folders can want the same name.
+        let twins = root.several(&["a", "album/a"], false);
+        assert_eq!(why(&twins, "target"), "Two of the items are named a.");
+        assert_eq!(twins.home(), None);
+        fs::remove_file(path("b"))?;
+        fs::write(path("b"), "replacement")?;
+        assert!(why(&all, "target").starts_with("b changed."));
         Ok(())
     }
 
@@ -529,7 +678,12 @@ mod tests {
                 _work: Task::ready(()),
             };
             let strip = intent(&confirm, None);
-            let operation = strip.action.clone().unwrap();
+            assert_eq!(strip.action.as_ref(), Some(&folder));
+            let Some(Ok(ready)) = &confirm.check else {
+                panic!("the folder is ready");
+            };
+            let request = confirm.transfer.request(ready);
+            let operation = &request.steps[0].operation;
             assert_eq!(matches!(operation, Operation::Move(..)), moves);
             assert_eq!(operation.source(), Some(&*root.0.join("notes")));
             assert_eq!(operation.target(), Some(&*folder.join("notes")));

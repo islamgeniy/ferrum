@@ -1,6 +1,6 @@
 //! macOS file operations. Run on a worker after the user confirms the request.
 use objc2::rc::{autoreleasepool, Retained};
-use objc2_foundation::{NSError, NSFileManager, NSURL};
+use objc2_foundation::{NSError, NSFileManager, NSString, NSURL};
 use std::{
     ffi::CString,
     fs, io,
@@ -72,7 +72,36 @@ impl Operation {
         source_inode: Option<u64>,
         expected_destination: Option<(u64, u64)>,
     ) -> io::Result<()> {
-        let (path, destination, creates) = match &self {
+        let verify = self.verifier(directory_id, source_inode, expected_destination)?;
+        self.execute(verify)
+    }
+
+    /// Everything that `run_checked_to` can find out without changing anything.
+    /// Before several changes, check all of them this way.
+    pub fn check_to(
+        &self,
+        directory_id: (u64, u64),
+        source_inode: Option<u64>,
+        expected_destination: Option<(u64, u64)>,
+    ) -> io::Result<()> {
+        self.verifier(directory_id, source_inode, expected_destination)
+            .map(drop)?;
+        match (self.source(), self.target()) {
+            (Some(from), Some(to)) => {
+                transfer(from, to, matches!(self, Self::Rename(..))).map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Checks the identities now, and again whenever it is called.
+    fn verifier(
+        &self,
+        directory_id: (u64, u64),
+        source_inode: Option<u64>,
+        expected_destination: Option<(u64, u64)>,
+    ) -> io::Result<impl Fn(&Path, Option<&Path>) -> io::Result<()> + '_> {
+        let (path, destination, creates) = match self {
             Self::NewFile(path) | Self::NewFolder(path) => (path, None, true),
             Self::Rename(path, to) | Self::Copy(path, to) | Self::Move(path, to) => {
                 (path, Some(to), false)
@@ -86,7 +115,7 @@ impl Operation {
         if expected_destination.is_some() && destination_id != expected_destination {
             return Err(changed());
         }
-        let verify = |actual: &Path, target: Option<&Path>| {
+        let verify = move |actual: &Path, target: Option<&Path>| {
             if actual != path
                 || target != destination.map(PathBuf::as_path)
                 || destination.map(|p| parent_id(p)).transpose()? != destination_id
@@ -103,7 +132,7 @@ impl Operation {
             Ok(())
         };
         verify(path, destination.map(PathBuf::as_path))?;
-        self.execute(verify)
+        Ok(verify)
     }
 
     fn execute(&self, verify: impl Fn(&Path, Option<&Path>) -> io::Result<()>) -> io::Result<()> {
@@ -142,7 +171,9 @@ impl Operation {
                 } else {
                     manager.moveItemAtURL_toURL_error(&source_url, &target_url)
                 }
-                .map_err(native_error)
+                .map_err(native_error)?;
+                keep_spelling(&target);
+                Ok(())
             }
             Self::Trash(path) => trash(path, |resolved| verify(resolved, None)).map(drop),
         })
@@ -212,6 +243,19 @@ fn transfer(from: &Path, to: &Path, rename: bool) -> io::Result<(PathBuf, PathBu
         }
     }
     Ok((from, to))
+}
+
+/// Foundation takes accents apart in the name of a copy. Put them back. Both
+/// spellings find the item on a Mac, so it is fine if this does not work.
+fn keep_spelling(target: &Path) {
+    let name = target.file_name().and_then(|name| name.to_str());
+    if let Some(name) = name.filter(|name| !name.is_ascii()) {
+        let apart = NSString::from_str(name).decomposedStringWithCanonicalMapping();
+        let apart = apart.to_string();
+        if apart != name {
+            let _ = rename_exclusive(&target.with_file_name(apart), target);
+        }
+    }
 }
 
 fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
@@ -438,6 +482,56 @@ mod tests {
         fs::create_dir(&folder)?;
         assert!(NewFile(target.clone()).run_checked(id, None).is_err());
         assert!(!target.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn copies_and_moves_keep_the_spelling_of_a_name() -> io::Result<()> {
+        let root = Fixture::new("accents")?;
+        // An accent can be part of the letter or stand after it.
+        for (i, name) in ["caf\u{e9}", "cafe\u{301}"].into_iter().enumerate() {
+            let folder = |kind: &str| root.0.join(format!("{kind}{i}"));
+            for kind in ["from", "copy", "move"] {
+                fs::create_dir(folder(kind))?;
+            }
+            let from = folder("from").join(name);
+            fs::create_dir(&from)?;
+            fs::write(from.join(name), "text")?;
+            Copy(from.clone(), folder("copy").join(name)).run()?;
+            Move(from, folder("move").join(name)).run()?;
+            // The same goes for what is inside a folder.
+            for within in [folder("copy"), folder("copy").join(name), folder("move")] {
+                let items: Vec<_> = fs::read_dir(&within)?.collect::<io::Result<_>>()?;
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].file_name(), name, "{}", within.display());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_finds_the_same_problems_and_changes_nothing() -> io::Result<()> {
+        let root = Fixture::new("check")?;
+        let root = root.0.canonicalize()?;
+        fs::create_dir(root.join("to"))?;
+        for name in ["file", "to/taken"] {
+            fs::write(root.join(name), name)?;
+        }
+        let (from, id) = (root.join("file"), parent_id(&root.join("file"))?);
+        let inode = Some(fs::symlink_metadata(&from)?.ino());
+        let there = Some(parent_id(&root.join("to/taken"))?);
+        let free = root.join("to/free");
+        for operation in [Copy(from.clone(), free.clone()), Move(from.clone(), free)] {
+            operation.check_to(id, inode, there)?;
+            assert!(operation.check_to(id, inode, Some(id)).is_err());
+            assert!(operation.check_to(id, Some(1), there).is_err());
+        }
+        Trash(from.clone()).check_to(id, inode, None)?;
+        assert!(Trash(from.clone()).check_to(id, Some(1), None).is_err());
+        let taken = Copy(from.clone(), root.join("to/taken")).check_to(id, inode, there);
+        assert_eq!(taken.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&from)?, b"file");
+        assert_eq!(fs::read_dir(root.join("to"))?.count(), 1);
         Ok(())
     }
 

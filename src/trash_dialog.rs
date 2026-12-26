@@ -1,5 +1,6 @@
-//! The question before an item goes to the Trash. Return, Escape and Space
+//! The question before items go to the Trash. Return, Escape and Space
 //! cancel. Confirming from the keyboard takes two keys: Tab, then Space.
+use super::bar;
 use block2::RcBlock;
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::{
@@ -65,17 +66,33 @@ fn press(button: &NSButton) {
     unsafe { button.performClick(None) }
 }
 
+/// The question and the names below it.
+fn words(names: &[String]) -> (String, String) {
+    /// More than this make the sheet too tall.
+    const MOST: usize = 10;
+    let title = match names.len() {
+        1 => "Move this item to Trash?".into(),
+        count => format!("Move {} to Trash?", bar::items(count)),
+    };
+    let mut lines = names[..names.len().min(MOST)].join("\n");
+    if let Some(more) = names.len().checked_sub(MOST).filter(|more| *more > 0) {
+        lines += &format!("\nand {} more", bar::grouped(more));
+    }
+    (title, lines)
+}
+
 /// Show the question on Ferrum's window. The answer arrives once it closes.
 /// Call this outside a GPUI update, because the sheet sends window events.
-pub(super) fn ask(item: &str) -> io::Result<async_channel::Receiver<bool>> {
+pub(super) fn ask(names: &[String]) -> io::Result<async_channel::Receiver<bool>> {
     let mtm = MainThreadMarker::new().expect("AppKit dialog on the main thread");
     let parent = NSApplication::sharedApplication(mtm)
         .mainWindow()
         .ok_or_else(|| io::Error::other("Bring the Ferrum window to the front and try again."))?;
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("Move this item to Trash?"));
-    alert.setInformativeText(&NSString::from_str(item));
+    let (title, lines) = words(names);
+    alert.setMessageText(&NSString::from_str(&title));
+    alert.setInformativeText(&NSString::from_str(&lines));
     let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     cancel.setKeyEquivalent(&NSString::from_str("\r"));
     let trash = alert.addButtonWithTitle(&NSString::from_str(TRASH));
@@ -156,6 +173,20 @@ mod tests {
         ] {
             assert_eq!(reply(key_code, command, false), expected, "{key_code}");
         }
+    }
+
+    #[test]
+    fn the_question_names_the_items() {
+        let names = |count: usize| -> Vec<_> { (1..=count).map(|i| format!("{i}.txt")).collect() };
+        let (title, lines) = words(&names(1));
+        assert_eq!(
+            (title.as_str(), lines.as_str()),
+            ("Move this item to Trash?", "1.txt")
+        );
+        let (title, lines) = words(&names(10));
+        assert_eq!(title, "Move 10 items to Trash?");
+        assert!(lines.starts_with("1.txt\n2.txt\n") && lines.ends_with("\n10.txt"));
+        assert!(words(&names(1_012)).1.ends_with("\n10.txt\nand 1,002 more"));
     }
 
     #[test]

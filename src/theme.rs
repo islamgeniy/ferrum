@@ -13,6 +13,8 @@ pub(super) struct Colors {
     pub(super) border: u32,
     pub(super) accent: u32,
     pub(super) tint: u32,
+    /// Behind selected text in a field.
+    pub(super) mark: u32,
     /// The selected row in the focused pane.
     pub(super) sel: u32,
     pub(super) sel_text: u32,
@@ -38,6 +40,7 @@ static LIGHT: Colors = Colors {
     border: 0x81848f,
     accent: 0x4147bf,
     tint: 0xe6e7f8,
+    mark: 0xb9bef2,
     sel: 0x4147bf,
     sel_text: 0xffffff,
     sel_text2: 0xe4e6ff,
@@ -61,6 +64,7 @@ static DARK: Colors = Colors {
     border: 0x868a97,
     accent: 0xa9aeff,
     tint: 0x363a63,
+    mark: 0x474d96,
     sel: 0x5b62da,
     sel_text: 0xffffff,
     sel_text2: 0xffffff,
@@ -191,6 +195,7 @@ mod tests {
                 ("accent on list", c.accent, c.list),
                 ("accent on chrome", c.accent, c.chrome),
                 ("accent on tint", c.accent, c.tint),
+                ("selected text", c.text, c.mark),
                 ("error", c.danger, c.danger_tint),
                 ("text on error", c.text, c.danger_tint),
                 ("danger on list", c.danger, c.list),
@@ -212,6 +217,11 @@ mod tests {
             ] {
                 let ratio = contrast(front, behind);
                 assert!(ratio >= 3., "{mode}: {name} is {ratio:.2}");
+            }
+            // Typing replaces this text, so it has to stand out.
+            for behind in [c.list, c.overlay] {
+                let ratio = contrast(c.mark, behind);
+                assert!(ratio >= 1.7, "{mode}: selected text is {ratio:.2}");
             }
         }
     }

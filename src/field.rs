@@ -246,6 +246,14 @@ impl TextField {
         self.changed(cx);
     }
 
+    /// Select a part of the text, with the cursor at its end.
+    pub(super) fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.line.marked = None;
+        self.line.selected = range;
+        self.line.reversed = false;
+        self.changed(cx);
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.line.marked = None;
         self.line.select_all();
@@ -499,7 +507,7 @@ fn paint(
         let mark = |from, width| Bounds::new(origin + point(from, px(0.)), size(width, height));
         if !selected.is_empty() {
             let (from, to) = (x(selected.start), x(selected.end));
-            window.paint_quad(fill(mark(from, to - from), rgb(look.tint)));
+            window.paint_quad(fill(mark(from, to - from), rgb(look.mark)));
         }
         // Keep the hint clear of the cursor.
         let start = origin + point(if empty { px(2.) } else { px(0.) }, px(0.));
@@ -550,13 +558,19 @@ pub(super) fn view(
 /// Let the Edit menu act on the field. `view` is the element that has the focus.
 /// The keys come through `TextField::key`.
 pub(super) fn edits<E: InteractiveElement>(view: E, field: &Entity<TextField>) -> E {
-    let (cut, copy, paste, all) = (field.clone(), field.clone(), field.clone(), field.clone());
-    view.on_action(move |_: &menu::Cut, _, cx| cut.update(cx, |field, cx| field.cut(cx)))
+    let (copy, paste, all) = (field.clone(), field.clone(), field.clone());
+    cuts(view, field)
         .on_action(move |_: &menu::Copy, _, cx| copy.update(cx, |field, cx| field.copy(cx)))
         .on_action(move |_: &menu::Paste, _, cx| paste.update(cx, |field, cx| field.paste(cx)))
         .on_action(move |_: &menu::SelectAll, _, cx| {
             all.update(cx, |field, cx| field.select_all(cx))
         })
+}
+
+/// Only Cut, where the other actions of the Edit menu are about files.
+pub(super) fn cuts<E: InteractiveElement>(view: E, field: &Entity<TextField>) -> E {
+    let cut = field.clone();
+    view.on_action(move |_: &menu::Cut, _, cx| cut.update(cx, |field, cx| field.cut(cx)))
 }
 
 #[cfg(test)]

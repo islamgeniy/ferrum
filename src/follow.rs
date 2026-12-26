@@ -310,7 +310,7 @@ impl Workspace {
                 let beside = Beside {
                     columns,
                     clock: Clock::now(),
-                    marks: Vec::new(),
+                    marks: Default::default(),
                 };
                 let rows = range.filter_map(|row| Some((row, entries.get(row)?)));
                 rows.map(|(row, entry)| {
